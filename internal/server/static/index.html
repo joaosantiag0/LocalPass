@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalPass — Secure Password Manager</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- AUTH SCREEN -->
+    <section id="auth-screen" class="auth-wrapper hidden">
+      <div class="auth-card">
+        <!-- Auth Language Switcher -->
+        <div class="auth-lang-picker">
+          <button type="button" class="auth-lang-pill" data-lang="en">English</button>
+          <button type="button" class="auth-lang-pill" data-lang="pt">Português</button>
+          <button type="button" class="auth-lang-pill" data-lang="es">Español</button>
+        </div>
+
+        <div class="auth-header">
+          <div class="brand-icon">
+            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              <circle cx="12" cy="16" r="1.5"></circle>
+            </svg>
+          </div>
+          <h1>LocalPass</h1>
+          <p id="auth-hint" class="auth-subtitle" data-i18n="auth.subtitle_unlock">Enter your master password to unlock your secure vault.</p>
+        </div>
+
+        <form id="auth-form" class="auth-form" autocomplete="off">
+          <div class="form-group">
+            <label for="master-password" data-i18n="auth.master_password">Master Password</label>
+            <div class="input-with-action">
+              <input type="password" id="master-password" autocomplete="current-password" required minlength="8" placeholder="••••••••••••" />
+              <button type="button" class="btn-icon toggle-password" data-target="master-password" data-i18n-title="auth.toggle_password_title" title="Show/Hide password">
+                <svg class="icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+            <div id="caps-warning" class="caps-warning hidden">
+              <span data-i18n="auth.caps_warning">⚠️ Caps Lock is on</span>
+            </div>
+          </div>
+
+          <div id="confirm-group" class="form-group hidden">
+            <label for="master-password-confirm" data-i18n="auth.confirm_master_password">Confirm Master Password</label>
+            <div class="input-with-action">
+              <input type="password" id="master-password-confirm" autocomplete="new-password" minlength="8" placeholder="••••••••••••" />
+              <button type="button" class="btn-icon toggle-password" data-target="master-password-confirm" data-i18n-title="auth.toggle_password_title" title="Show/Hide password">
+                <svg class="icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+            <div class="password-strength-wrap" id="create-strength-wrap">
+              <div class="strength-bar-bg"><div class="strength-bar" id="create-strength-bar"></div></div>
+              <span class="strength-text" id="create-strength-text" data-i18n="auth.strength_label">Password strength</span>
+            </div>
+          </div>
+
+          <div id="auth-error" class="alert-error hidden"></div>
+
+          <button type="submit" id="auth-submit" class="btn btn-primary btn-block btn-lg">
+            <span data-i18n="auth.unlock_button">Unlock Vault</span>
+          </button>
+        </form>
+
+        <div class="auth-footer">
+          <div class="security-badge">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+            <span data-i18n="auth.encryption_badge">Argon2id + XChaCha20-Poly1305 Encryption</span>
+          </div>
+          <div class="vault-path-chip" id="vault-path-container" data-i18n-title="auth.copy_path_title" title="Click to copy path">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+              <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+            </svg>
+            <span id="vault-path" class="truncate" data-i18n="auth.local_path_fallback">Local</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN SCREEN -->
+    <section id="main-screen" class="main-wrapper hidden">
+      <!-- HEADER -->
+      <header class="app-header">
+        <div class="header-brand">
+          <div class="brand-logo-small">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+          </div>
+          <div class="brand-meta">
+            <span class="brand-title">LocalPass</span>
+            <div class="status-indicator" data-i18n-title="header.status_tooltip" title="Local vault unlocked and active">
+              <span class="status-dot"></span>
+              <span class="status-text" data-i18n="header.status_text">Vault Active</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- SEARCH BAR -->
+        <div class="header-search">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="search" data-i18n-placeholder="header.search_placeholder" placeholder="Search by title, username or site… (Cmd+K)" autocomplete="off" />
+            <span class="search-shortcut">⌘K</span>
+            <button type="button" id="clear-search" class="clear-search-btn hidden" data-i18n-title="header.clear_search" title="Clear search">×</button>
+          </div>
+        </div>
+
+        <!-- HEADER ACTIONS -->
+        <div class="header-actions">
+          <!-- Password Generator Action -->
+          <button type="button" id="open-generator-btn" class="btn btn-secondary btn-sm" data-i18n-title="header.generator_title" title="Secure Password Generator">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+              <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
+            </svg>
+            <span class="btn-text" data-i18n="header.generator_btn">Generator</span>
+          </button>
+
+          <!-- Language Dropdown -->
+          <div class="dropdown" id="lang-dropdown">
+            <button type="button" class="btn btn-secondary btn-sm dropdown-trigger" id="lang-btn" data-i18n-title="header.language" title="Language">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="2" y1="12" x2="22" y2="12"></line>
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+              </svg>
+              <span class="btn-text" id="current-lang-label">EN</span>
+              <svg class="chevron-down" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="dropdown-menu hidden" id="lang-menu">
+              <button type="button" class="dropdown-item" data-lang-choice="en">
+                <span class="lang-flag">🇺🇸</span>
+                <span>English (Default)</span>
+              </button>
+              <button type="button" class="dropdown-item" data-lang-choice="pt">
+                <span class="lang-flag">🇧🇷</span>
+                <span>Português</span>
+              </button>
+              <button type="button" class="dropdown-item" data-lang-choice="es">
+                <span class="lang-flag">🇪🇸</span>
+                <span>Español</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Tools Dropdown -->
+          <div class="dropdown" id="tools-dropdown">
+            <button type="button" class="btn btn-secondary btn-sm dropdown-trigger" id="tools-btn">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span class="btn-text" data-i18n="header.tools_btn">Tools</span>
+              <svg class="chevron-down" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="dropdown-menu hidden" id="tools-menu">
+              <button type="button" class="dropdown-item" id="import-bitwarden">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <span data-i18n="tools.import_bitwarden">Import Bitwarden (JSON)</span>
+              </button>
+              <button type="button" class="dropdown-item" id="merge-domain">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" y1="9" x2="6" y2="21"></line></svg>
+                <span data-i18n="tools.merge_domain">Merge by Domain</span>
+              </button>
+              <button type="button" class="dropdown-item" id="dedup-sites">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+                <span data-i18n="tools.dedup_sites">Remove duplicate logins</span>
+              </button>
+              <button type="button" class="dropdown-item" id="extension-connect">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                <span data-i18n="tools.extension_connect">Connect Chrome extension</span>
+              </button>
+              <button type="button" class="dropdown-item" id="autostart-toggle">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
+                <span id="autostart-toggle-label" data-i18n="tools.autostart_enable">Start on system boot</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Lock Button -->
+          <button type="button" id="lock-btn" class="btn btn-outline-danger btn-sm" data-i18n-title="header.lock_title" title="Lock Vault (Esc)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <span class="btn-text" data-i18n="header.lock_btn">Lock</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- HIDDEN FILE INPUT FOR IMPORT -->
+      <input type="file" id="import-file" accept=".json,application/json" class="hidden" />
+
+      <!-- MAIN APP LAYOUT -->
+      <div class="app-layout">
+        <!-- SIDEBAR -->
+        <aside class="sidebar">
+          <!-- CREATE NEW ITEM BUTTON & POPUP -->
+          <div class="sidebar-header">
+            <div class="new-item-dropdown-wrap">
+              <button type="button" id="new-item-btn" class="btn btn-primary btn-block">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                <span data-i18n="sidebar.new_item">New Item</span>
+                <svg class="chevron-down" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+              <div class="dropdown-menu hidden" id="new-item-menu">
+                <button type="button" class="dropdown-item" id="new-site">
+                  <div class="item-icon-circle icon-site">🌐</div>
+                  <div>
+                    <div class="dropdown-item-title" data-i18n="sidebar.new_site_title">Site / Login</div>
+                    <div class="dropdown-item-desc" data-i18n="sidebar.new_site_desc">Domain with one or more accounts</div>
+                  </div>
+                </button>
+                <button type="button" class="dropdown-item" id="new-password">
+                  <div class="item-icon-circle icon-password">🔑</div>
+                  <div>
+                    <div class="dropdown-item-title" data-i18n="sidebar.new_password_title">Password</div>
+                    <div class="dropdown-item-desc" data-i18n="sidebar.new_password_desc">Single login with username and password</div>
+                  </div>
+                </button>
+                <button type="button" class="dropdown-item" id="new-note">
+                  <div class="item-icon-circle icon-note">📝</div>
+                  <div>
+                    <div class="dropdown-item-title" data-i18n="sidebar.new_note_title">Secure Note</div>
+                    <div class="dropdown-item-desc" data-i18n="sidebar.new_note_desc">Texts, keys and confidential data</div>
+                  </div>
+                </button>
+                <button type="button" class="dropdown-item" id="new-totp">
+                  <div class="item-icon-circle icon-totp">🛡️</div>
+                  <div>
+                    <div class="dropdown-item-title" data-i18n="sidebar.new_totp_title">2FA Code</div>
+                    <div class="dropdown-item-desc" data-i18n="sidebar.new_totp_desc">Two-factor authentication (TOTP)</div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- CATEGORY FILTER CHIPS -->
+          <nav class="category-nav">
+            <button type="button" class="cat-chip active" data-type="all">
+              <span data-i18n="nav.all">All</span>
+              <span class="cat-count" id="count-all">0</span>
+            </button>
+            <button type="button" class="cat-chip" data-type="site">
+              <span data-i18n="nav.sites">Sites</span>
+              <span class="cat-count" id="count-site">0</span>
+            </button>
+            <button type="button" class="cat-chip" data-type="password">
+              <span data-i18n="nav.passwords">Passwords</span>
+              <span class="cat-count" id="count-password">0</span>
+            </button>
+            <button type="button" class="cat-chip" data-type="note">
+              <span data-i18n="nav.notes">Notes</span>
+              <span class="cat-count" id="count-note">0</span>
+            </button>
+            <button type="button" class="cat-chip" data-type="totp">
+              <span data-i18n="nav.totp">2FA</span>
+              <span class="cat-count" id="count-totp">0</span>
+            </button>
+          </nav>
+
+          <!-- ITEM LIST -->
+          <div class="item-list-container">
+            <ul id="item-list" class="item-list"></ul>
+            <div id="list-empty" class="list-empty hidden">
+              <div class="empty-icon">🔍</div>
+              <p data-i18n="sidebar.empty">No items found</p>
+            </div>
+          </div>
+
+          <div class="sidebar-footer">
+            <span id="path-label" class="path-label truncate" data-i18n-title="sidebar.db_path_title" title="Local database path"></span>
+          </div>
+        </aside>
+
+        <!-- MAIN DETAIL VIEW -->
+        <main id="detail" class="detail-panel">
+          <div class="detail-empty">
+            <div class="empty-illustration">
+              <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                <circle cx="12" cy="16" r="1"></circle>
+              </svg>
+            </div>
+            <h2 data-i18n="detail.empty_title">No item selected</h2>
+            <p data-i18n="detail.empty_desc">Select an item from the list or create a new one to view details and protected passwords.</p>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('new-item-btn').click()" data-i18n="detail.create_first">
+              + Create first item
+            </button>
+          </div>
+        </main>
+      </div>
+    </section>
+  </div>
+
+  <!-- PASSWORD GENERATOR MODAL -->
+  <div id="generator-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="modal-icon">⚡</div>
+          <h3 data-i18n="generator.title">Secure Password Generator</h3>
+        </div>
+        <button type="button" class="btn-icon close-modal" id="close-generator-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="generator-result-box">
+          <div class="generated-password-display" id="gen-password-display" data-i18n="generator.generating">Generating…</div>
+          <div class="generator-actions">
+            <button type="button" class="btn-icon" id="gen-refresh-btn" data-i18n-title="generator.refresh_title" title="Generate another password">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="gen-copy-btn">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+              <span data-i18n="generator.copy_btn">Copy</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="password-strength-wrap">
+          <div class="strength-bar-bg"><div class="strength-bar" id="gen-strength-bar"></div></div>
+          <span class="strength-text" id="gen-strength-text">Strong</span>
+        </div>
+
+        <div class="gen-controls">
+          <div class="gen-slider-row">
+            <label for="gen-length"><span id="gen-length-label">Length</span>: <strong id="gen-length-val">20</strong></label>
+            <input type="range" id="gen-length" min="8" max="64" value="20" />
+          </div>
+
+          <div class="gen-options-grid">
+            <label class="checkbox-label">
+              <input type="checkbox" id="gen-opt-upper" checked />
+              <span data-i18n="generator.uppercase">Uppercase (A-Z)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="gen-opt-lower" checked />
+              <span data-i18n="generator.lowercase">Lowercase (a-z)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="gen-opt-numbers" checked />
+              <span data-i18n="generator.numbers">Numbers (0-9)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="gen-opt-symbols" checked />
+              <span data-i18n="generator.symbols">Symbols (!@#$%)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="gen-close-btn" data-i18n="generator.close">Close</button>
+        <button type="button" class="btn btn-primary hidden" id="gen-apply-btn" data-i18n="generator.apply">Insert into field</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION MODAL -->
+  <div id="confirm-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="confirm-modal-title" data-i18n="confirm.default_title">Confirmation</h3>
+        <button type="button" class="btn-icon close-modal" id="confirm-modal-cancel-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-modal-message" class="confirm-message"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="confirm-modal-cancel" data-i18n="confirm.cancel">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirm-modal-ok" data-i18n="confirm.confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

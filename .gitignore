@@ -1,0 +1,5 @@
+/localpass
+/dist/
+*.exe
+*.db
+.DS_Store

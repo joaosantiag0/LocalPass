@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <!-- TOPBAR WITH BRAND & LANGUAGE CONFIG -->
+  <div class="popup-topbar">
+    <div class="popup-brand-mini">LocalPass</div>
+    <div class="popup-lang-wrap">
+      <select id="popup-lang-select" class="popup-lang-select" title="Language / Idioma">
+        <option value="auto">🌐 Auto</option>
+        <option value="en">🇺🇸 EN</option>
+        <option value="pt">🇧🇷 PT</option>
+        <option value="es">🇪🇸 ES</option>
+      </select>
+    </div>
+  </div>
+
+  <div id="view-offline" class="view hidden">
+    <h1 data-i18n="offline.title">LocalPass</h1>
+    <p id="offline-msg" class="muted" data-i18n-html="offline.msg">Could not connect to LocalPass at <code>127.0.0.1:17890</code>.</p>
+    <p class="muted" data-i18n="offline.hint">Start the app on your PC and click Try again.</p>
+    <button type="button" id="retry-btn" class="btn" data-i18n="offline.retry">Try again</button>
+    <a class="link" href="http://127.0.0.1:17890" target="_blank" data-i18n="offline.open_browser">Open LocalPass in browser</a>
+  </div>
+
+  <div id="view-locked" class="view hidden">
+    <h1 data-i18n="locked.title">LocalPass</h1>
+    <p class="muted" data-i18n="locked.hint">Enter master password to view vault.</p>
+    <form id="unlock-form">
+      <input type="password" id="master-pw" data-i18n-placeholder="locked.placeholder" placeholder="Master password" autocomplete="current-password" required />
+      <button type="submit" id="unlock-btn" data-i18n="locked.unlock">Unlock</button>
+    </form>
+    <p id="unlock-error" class="err hidden"></p>
+  </div>
+
+  <div id="view-main" class="view hidden">
+    <header class="top">
+      <input type="search" id="search" data-i18n-placeholder="main.search_placeholder" placeholder="Search…" />
+      <button type="button" id="new-login-btn" class="icon-btn" data-i18n-title="main.new_login_title" title="New login">+</button>
+      <button type="button" id="lock-btn" class="icon-btn" data-i18n-title="main.lock_title" title="Lock">🔒</button>
+    </header>
+    <p id="tab-hint" class="muted hidden"></p>
+    <section class="section">
+      <ul id="list-all" class="list"></ul>
+    </section>
+    <p id="list-empty" class="muted hidden" data-i18n="main.empty">No items.</p>
+    <p id="list-error" class="err hidden"></p>
+  </div>
+
+  <div id="view-new" class="view hidden">
+    <h1 data-i18n="new.title">New login</h1>
+    <p id="new-url-hint" class="muted"></p>
+    <form id="new-login-form" class="form-stack">
+      <label data-i18n="new.label">Label / Identification</label>
+      <input type="text" id="new-label" data-i18n-placeholder="new.label_placeholder" placeholder="E.g.: Personal, Work" required />
+      <label data-i18n="new.username">Username</label>
+      <input type="text" id="new-username" autocomplete="off" />
+      <label data-i18n="new.password">Password</label>
+      <input type="password" id="new-password" autocomplete="new-password" />
+      <label data-i18n="new.totp">2FA — TOTP secret (Base32, optional)</label>
+      <input type="text" id="new-totp" data-i18n-placeholder="new.totp_placeholder" placeholder="Optional" autocomplete="off" />
+      <div class="btn-row block">
+        <button type="submit" class="btn" data-i18n="new.save">Save</button>
+        <button type="button" id="new-cancel" class="btn secondary" data-i18n="new.cancel">Cancel</button>
+      </div>
+    </form>
+    <p id="new-error" class="err hidden"></p>
+  </div>
+
+  <div id="modal-detail" class="modal hidden">
+    <div class="modal-card">
+      <h2 id="detail-title" data-i18n="detail.title">Credential</h2>
+      <div class="field-row">
+        <span class="field-label" data-i18n="detail.user">Username</span>
+        <code id="detail-user">—</code>
+        <button type="button" class="btn secondary btn-copy" data-copy="user" data-i18n="detail.copy">Copy</button>
+      </div>
+      <div class="field-row">
+        <span class="field-label" data-i18n="detail.pass">Password</span>
+        <code id="detail-pass">—</code>
+        <button type="button" class="btn secondary" id="toggle-pass" data-i18n="detail.show">Show</button>
+        <button type="button" class="btn secondary btn-copy" data-copy="pass" data-i18n="detail.copy">Copy</button>
+      </div>
+      <div id="detail-totp-block" class="hidden">
+        <div class="field-row">
+          <span class="field-label" data-i18n="detail.totp">2FA Code</span>
+          <code id="detail-totp" class="totp-big">…</code>
+          <button type="button" class="btn secondary btn-copy" data-copy="totp" data-i18n="detail.copy">Copy</button>
+        </div>
+      </div>
+      <div class="btn-row block">
+        <button type="button" id="detail-fill" class="btn" data-i18n="detail.fill_page">Fill page</button>
+        <button type="button" id="detail-close" class="btn secondary" data-i18n="detail.close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="api.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
