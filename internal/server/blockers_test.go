@@ -176,6 +176,37 @@ func TestImportValidatesItemsAndRejectsAndroidApp(t *testing.T) {
 	}
 }
 
+// A3: TOTP inválido no import é rejeitado (não entra cru).
+func TestImportRejectsInvalidTOTP(t *testing.T) {
+	env := newTestEnv(t)
+	item := map[string]interface{}{
+		"type": 1,
+		"name": "Bad 2FA",
+		"login": map[string]interface{}{
+			"username": "u",
+			"password": "p",
+			"totp":     "não-é-base32!",
+			"uris":     []map[string]string{{"uri": "https://bad.example"}},
+		},
+	}
+	body := importPayload(t, item)
+	w := env.doRaw(http.MethodPost, "/api/import/bitwarden", body, env.dashboardHeaders(env.stepUp()))
+	if w.Code != http.StatusOK {
+		t.Fatalf("import TOTP inválido: %d %s", w.Code, w.Body.String())
+	}
+	var result map[string]interface{}
+	decodeJSON(t, w, &result)
+	if result["saved"] != float64(0) || result["failed"] != float64(1) {
+		t.Fatalf("TOTP inválido deveria ser rejeitado com relatório: %v", result)
+	}
+	listRaw := env.do(http.MethodGet, "/api/items", nil, env.dashboardHeaders(""))
+	var items []vault.ItemSummary
+	decodeJSON(t, listRaw, &items)
+	if len(items) != 0 {
+		t.Fatalf("TOTP inválido foi gravado: %d itens", len(items))
+	}
+}
+
 // A3: logins sem domínio não são mesclados por título.
 func TestImportWithoutDomainDoesNotMergeByTitle(t *testing.T) {
 	env := newTestEnv(t)
