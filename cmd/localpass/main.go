@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/joaosantiago/localpass/internal/autostart"
 	"github.com/joaosantiago/localpass/internal/server"
@@ -139,38 +140,63 @@ func runServer(args []string) {
 	if !info.Enabled {
 		fmt.Println("Início no boot: execute «localpass boot on» ou use Ferramentas no app")
 	}
+
+	open := func(url string) {}
 	if !*noBrowser {
-		openBrowser("http://" + addr)
+		open = openBrowser
+	}
+	if err := serveHTTP(addr, handler, open); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// serveHTTP só abre o navegador depois que o net.Listen teve sucesso; assim
+// uma porta ocupada nunca leva a uma página de outro processo pedindo a senha.
+func serveHTTP(addr string, handler http.Handler, openBrowserFn func(string)) error {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	if strings.HasPrefix(addr, "127.0.0.1:") {
 		port := strings.TrimPrefix(addr, "127.0.0.1:")
 		ln4, err := net.Listen("tcp", addr)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
+		defer ln4.Close()
 		fmt.Println("LocalPass em http://127.0.0.1:" + port)
 		ln6, err6 := net.Listen("tcp", "[::1]:"+port)
 		if err6 == nil {
+			defer ln6.Close()
 			fmt.Println("LocalPass em http://localhost:" + port)
 			go func() {
-				_ = http.Serve(ln6, handler)
+				_ = srv.Serve(ln6)
 			}()
+		} else {
+			log.Printf("aviso: [::1]:%s indisponível (%v); seguindo somente em 127.0.0.1", port, err6)
 		}
-		if err := http.Serve(ln4, handler); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
+		openBrowserFn("http://127.0.0.1:" + port)
+		if err := srv.Serve(ln4); err != nil && err != http.ErrServerClosed {
+			return err
 		}
-		return
+		return nil
 	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+	defer ln.Close()
 	fmt.Println("LocalPass em http://" + ln.Addr().String())
-	if err := http.Serve(ln, handler); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+	openBrowserFn("http://" + ln.Addr().String())
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		return err
 	}
+	return nil
 }
 
 func isLoopbackAddr(addr string) bool {
