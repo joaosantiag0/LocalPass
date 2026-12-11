@@ -147,7 +147,7 @@ The encrypted SQLite database is stored locally by default at:
 - **Step-up for writes:** `PUT`/`DELETE /api/items` require a short-lived (5 min) step-up token obtained by re-entering the master password. The extension token is **always rejected** by `/api/items` (read and write).
 - **Extension isolation:** the extension gets only a scoped credential from a one-time pairing code. `match` is metadata-only; the secret leaves the vault only through `POST /api/extension/fill` + a single-use `redeem` grant (45 s, bound to origin/tab/frame/item). There is no `/api/items` access and no master token in the extension.
 - **Dashboard hardening:** strict CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, no inline event handlers, and secrets are never interpolated into `onclick`/attributes.
-- **Auto-lock:** 15 minutes of inactivity; `match`, `status` and badge polling do **not** renew activity. Only unlock, fill, save and explicit dashboard mutations do.
+- **Auto-lock:** 15 minutes of inactivity; `match`, `status` and badge polling do **not** renew activity. Only unlock, fill and explicit dashboard mutations do.
 
 
 ---
