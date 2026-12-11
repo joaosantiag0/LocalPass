@@ -16,6 +16,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// ErrConflict indica que o item foi alterado por outra gravação desde a
+// versão usada como base (CAS por updated_at).
+var ErrConflict = errors.New("item alterado em outra gravação")
+
 type Vault struct {
 	path string
 	db   *sql.DB
@@ -107,6 +111,13 @@ func (v *Vault) initSchema() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_items_title ON items(title);
 	`)
+	if err != nil {
+		return err
+	}
+	// updated_at passou de segundos para nanossegundos para que o CAS do PUT
+	// tenha precisão total. A migração é idempotente: valores já em
+	// nanossegundos são maiores que 1e12.
+	_, err = v.db.Exec(`UPDATE items SET updated_at = updated_at * 1000000000 WHERE updated_at > 0 AND updated_at < 1000000000000`)
 	return err
 }
 
@@ -139,6 +150,43 @@ func (v *Vault) DeleteMeta(key string) error {
 	}
 	_, err := v.db.Exec(`DELETE FROM meta WHERE key = ?`, key)
 	return err
+}
+
+// SetMetaMany grava várias entradas de metadata na mesma transação, para que a
+// credencial da extensão (origem + hash + expiração) nunca fique pela metade.
+func (v *Vault) SetMetaMany(values map[string]string) error {
+	if err := v.EnsureSchema(); err != nil {
+		return err
+	}
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for k, val := range values {
+		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, val); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteMetaMany remove várias entradas de metadata na mesma transação.
+func (v *Vault) DeleteMetaMany(keys []string) error {
+	if err := v.EnsureSchema(); err != nil {
+		return err
+	}
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, k := range keys {
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, k); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (v *Vault) Create(masterPassword string) error {
@@ -191,6 +239,9 @@ func (v *Vault) Create(masterPassword string) error {
 		return err
 	}
 	v.mu.Lock()
+	if v.key != nil {
+		crypto.Zeroize(v.key)
+	}
 	v.key = key
 	v.mu.Unlock()
 	return nil
@@ -226,6 +277,10 @@ func (v *Vault) Unlock(masterPassword string) error {
 		return err
 	}
 	v.mu.Lock()
+	if v.key != nil {
+		// Não deixar a chave anterior viva após um novo unlock.
+		crypto.Zeroize(v.key)
+	}
 	v.key = key
 	v.mu.Unlock()
 	_ = v.MigrateLegacyTitles()
@@ -279,13 +334,26 @@ func (v *Vault) metaString(key string) (string, error) {
 	return val, err
 }
 
-func (v *Vault) requireKey() ([]byte, error) {
+func (v *Vault) ensureUnlocked() error {
 	v.mu.RLock()
-	key := v.key
+	unlocked := v.key != nil
 	v.mu.RUnlock()
-	if key == nil {
+	if !unlocked {
+		return errors.New("cofre bloqueado")
+	}
+	return nil
+}
+
+// keyCopy devolve uma cópia da chave feita sob o lock. O chamador deve
+// zeroizá-la ao terminar; assim Lock() nunca zera a chave em uso.
+func (v *Vault) keyCopy() ([]byte, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.key == nil {
 		return nil, errors.New("cofre bloqueado")
 	}
+	key := make([]byte, len(v.key))
+	copy(key, v.key)
 	return key, nil
 }
 
@@ -296,10 +364,11 @@ type encryptedEnvelope struct {
 }
 
 func (v *Vault) encryptItemPayload(title string, payload interface{}) ([]byte, error) {
-	key, err := v.requireKey()
+	key, err := v.keyCopy()
 	if err != nil {
 		return nil, err
 	}
+	defer crypto.Zeroize(key)
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -317,10 +386,11 @@ func (v *Vault) encryptItemPayload(title string, payload interface{}) ([]byte, e
 }
 
 func (v *Vault) decryptItemPayload(blob []byte, fallbackTitle string, dest interface{}) (string, error) {
-	key, err := v.requireKey()
+	key, err := v.keyCopy()
 	if err != nil {
 		return "", err
 	}
+	defer crypto.Zeroize(key)
 	raw, err := crypto.Decrypt(key, blob)
 	if err != nil {
 		return "", err
@@ -379,7 +449,7 @@ func (v *Vault) inspectItemPayload(itemType ItemType, blob []byte, fallbackTitle
 }
 
 func (v *Vault) List(search string) ([]ItemSummary, error) {
-	if _, err := v.requireKey(); err != nil {
+	if err := v.ensureUnlocked(); err != nil {
 		return nil, err
 	}
 	q := `SELECT id, type, title, payload, updated_at FROM items ORDER BY updated_at DESC`
@@ -399,7 +469,7 @@ func (v *Vault) List(search string) ([]ItemSummary, error) {
 		if err := rows.Scan(&s.ID, &s.Type, &dbTitle, &blob, &ts); err != nil {
 			return nil, err
 		}
-		s.UpdatedAt = time.Unix(ts, 0)
+		s.UpdatedAt = time.Unix(0, ts)
 		title, hasTotp, err := v.inspectItemPayload(s.Type, blob, dbTitle)
 		if err != nil {
 			continue
@@ -415,7 +485,7 @@ func (v *Vault) List(search string) ([]ItemSummary, error) {
 }
 
 func (v *Vault) Get(id string) (*Item, error) {
-	if _, err := v.requireKey(); err != nil {
+	if err := v.ensureUnlocked(); err != nil {
 		return nil, err
 	}
 	var item Item
@@ -431,7 +501,7 @@ func (v *Vault) Get(id string) (*Item, error) {
 		return nil, err
 	}
 	item.ID = id
-	item.UpdatedAt = time.Unix(ts, 0)
+	item.UpdatedAt = time.Unix(0, ts)
 	switch item.Type {
 	case TypePassword:
 		var p PasswordPayload
@@ -472,8 +542,18 @@ func (v *Vault) Get(id string) (*Item, error) {
 }
 
 func (v *Vault) Save(item *Item) error {
+	blob, err := v.prepareItem(item)
+	if err != nil {
+		return err
+	}
+	return v.upsert(item, blob)
+}
+
+// prepareItem valida o payload, gera o ID quando necessário e devolve o blob
+// cifrado pronto para gravação.
+func (v *Vault) prepareItem(item *Item) ([]byte, error) {
 	if item.Title == "" {
-		return errors.New("título obrigatório")
+		return nil, errors.New("título obrigatório")
 	}
 	if item.ID == "" {
 		item.ID = uuid.NewString()
@@ -482,54 +562,124 @@ func (v *Vault) Save(item *Item) error {
 	switch item.Type {
 	case TypePassword:
 		if item.Password == nil {
-			return errors.New("dados de senha ausentes")
+			return nil, errors.New("dados de senha ausentes")
 		}
 		payload = item.Password
 	case TypeNote:
 		if item.Note == nil {
-			return errors.New("dados da nota ausentes")
+			return nil, errors.New("dados da nota ausentes")
 		}
 		payload = item.Note
 	case TypeTOTP:
 		if item.TOTP == nil {
-			return errors.New("dados do 2FA ausentes")
+			return nil, errors.New("dados do 2FA ausentes")
 		}
 		payload = item.TOTP
 	case TypeSite:
 		if item.Site == nil || len(item.Site.Accounts) == 0 {
-			return errors.New("site sem contas")
+			return nil, errors.New("site sem contas")
 		}
 		item.Site.Accounts, _ = DedupAccounts(item.Site.Accounts)
 		if len(item.Site.Accounts) == 0 {
-			return errors.New("site sem contas")
+			return nil, errors.New("site sem contas")
 		}
 		payload = item.Site
 	default:
-		return fmt.Errorf("tipo inválido: %s", item.Type)
+		return nil, fmt.Errorf("tipo inválido: %s", item.Type)
 	}
-	blob, err := v.encryptItemPayload(item.Title, payload)
-	if err != nil {
-		return err
-	}
-	return v.upsert(item, blob)
+	return v.encryptItemPayload(item.Title, payload)
 }
 
-func (v *Vault) upsert(item *Item, blob []byte) error {
-	ts := time.Now().Unix()
-	// Garante que updatedAt avança mesmo em duas gravações no mesmo segundo.
-	// Isso é usado como versão otimista para detectar conflitos no PUT.
-	var prev int64
-	if err := v.db.QueryRow(`SELECT updated_at FROM items WHERE id = ?`, item.ID).Scan(&prev); err == nil {
-		if ts <= prev {
-			ts = prev + 1
-		}
+func nextTimestamp(prev int64) int64 {
+	ts := time.Now().UnixNano()
+	if ts <= prev {
+		ts = prev + 1
 	}
-	_, err := v.db.Exec(`
+	return ts
+}
+
+type execer interface {
+	Exec(query string, args ...interface{}) (sql.Result, error)
+}
+
+func upsertAt(exec execer, item *Item, blob []byte, ts int64) error {
+	_, err := exec.Exec(`
 		INSERT INTO items(id, type, title, payload, updated_at) VALUES(?, ?, '', ?, ?)
 		ON CONFLICT(id) DO UPDATE SET type=excluded.type, title='', payload=excluded.payload, updated_at=excluded.updated_at
 	`, item.ID, item.Type, blob, ts)
-	item.UpdatedAt = time.Unix(ts, 0)
 	return err
+}
+
+func (v *Vault) upsert(item *Item, blob []byte) error {
+	var prev int64
+	_ = v.db.QueryRow(`SELECT updated_at FROM items WHERE id = ?`, item.ID).Scan(&prev)
+	ts := nextTimestamp(prev)
+	if err := upsertAt(v.db, item, blob, ts); err != nil {
+		return err
+	}
+	item.UpdatedAt = time.Unix(0, ts)
+	return nil
+}
+
+// Update grava o item somente se o updated_at atual for exatamente o esperado
+// (CAS). Devolve ErrConflict quando outra gravação venceu a corrida.
+func (v *Vault) Update(item *Item, expected time.Time) error {
+	blob, err := v.prepareItem(item)
+	if err != nil {
+		return err
+	}
+	ts := nextTimestamp(expected.UnixNano())
+	res, err := v.db.Exec(`
+		UPDATE items SET type=?, title='', payload=?, updated_at=? WHERE id=? AND updated_at=?
+	`, item.Type, blob, ts, item.ID, expected.UnixNano())
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrConflict
+	}
+	item.UpdatedAt = time.Unix(0, ts)
+	return nil
+}
+
+// SaveMany grava todos os itens numa única transação. Ou todos entram, ou
+// nenhum. Itens com ID vazio recebem um ID novo.
+func (v *Vault) SaveMany(items []*Item) error {
+	type prepared struct {
+		item *Item
+		blob []byte
+	}
+	ready := make([]prepared, 0, len(items))
+	for _, item := range items {
+		blob, err := v.prepareItem(item)
+		if err != nil {
+			return err
+		}
+		ready = append(ready, prepared{item: item, blob: blob})
+	}
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixNano()
+	for i, p := range ready {
+		var prev int64
+		_ = tx.QueryRow(`SELECT updated_at FROM items WHERE id = ?`, p.item.ID).Scan(&prev)
+		ts := now + int64(i)
+		if ts <= prev {
+			ts = prev + 1
+		}
+		if err := upsertAt(tx, p.item, p.blob, ts); err != nil {
+			return err
+		}
+		p.item.UpdatedAt = time.Unix(0, ts)
+	}
+	return tx.Commit()
 }
 
 func (v *Vault) MigrateLegacyTitles() error {
@@ -623,7 +773,7 @@ func (v *Vault) MigrateLegacyTitles() error {
 }
 
 func (v *Vault) Delete(id string) error {
-	if _, err := v.requireKey(); err != nil {
+	if err := v.ensureUnlocked(); err != nil {
 		return err
 	}
 	res, err := v.db.Exec(`DELETE FROM items WHERE id = ?`, id)

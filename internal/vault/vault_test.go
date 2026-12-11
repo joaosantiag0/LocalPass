@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -71,6 +72,81 @@ func TestCreateUnlockSaveList(t *testing.T) {
 
 	if err := v.Unlock("errada"); err == nil {
 		t.Fatal("expected wrong password error")
+	}
+}
+
+// M-S4: Lock() zeroiza a chave enquanto leitores usam cópias feitas sob lock.
+// Rode com -race para validar.
+func TestConcurrentLockAndReadNoRace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.db")
+	v, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	defer os.Remove(path)
+
+	const master = "senha-mestra-teste-123"
+	if err := v.Create(master); err != nil {
+		t.Fatal(err)
+	}
+	item := &Item{
+		Type:     TypePassword,
+		Title:    "GitHub",
+		Password: &PasswordPayload{URL: "https://github.com", Username: "user", Password: "secret"},
+	}
+	if err := v.Save(item); err != nil {
+		t.Fatal(err)
+	}
+
+	const cycles = 8
+	errCh := make(chan error, 1)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < cycles; i++ {
+			v.Lock()
+			if v.IsUnlocked() {
+				select {
+				case errCh <- fmt.Errorf("cofre ainda desbloqueado após Lock"):
+				default:
+				}
+			}
+			if err := v.Unlock(master); err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
+		}
+		close(done)
+	}()
+
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				// Erros de "cofre bloqueado" são esperados durante o ciclo.
+				_, _ = v.Get(item.ID)
+				_, _ = v.List("")
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		t.Fatal(err)
+	default:
 	}
 }
 
