@@ -304,7 +304,7 @@
             </div>
             <h2 data-i18n="detail.empty_title">No item selected</h2>
             <p data-i18n="detail.empty_desc">Select an item from the list or create a new one to view details and protected passwords.</p>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('new-item-btn').click()" data-i18n="detail.create_first">
+            <button type="button" class="btn btn-secondary btn-sm" id="empty-create-btn" data-i18n="detail.create_first">
               + Create first item
             </button>
           </div>
@@ -388,6 +388,25 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="confirm-modal-cancel" data-i18n="confirm.cancel">Cancel</button>
         <button type="button" class="btn btn-danger" id="confirm-modal-ok" data-i18n="confirm.confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP-UP MODAL (reautenticação para escrita) -->
+  <div id="stepup-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 data-i18n="stepup.title">Confirm your master password</h3>
+        <button type="button" class="btn-icon close-modal" id="stepup-cancel-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-message" data-i18n="stepup.desc">Editing or deleting items requires reauthentication. Your step-up session lasts 5 minutes.</p>
+        <input type="password" id="stepup-password" autocomplete="current-password" data-i18n-placeholder="stepup.placeholder" placeholder="Master password" />
+        <p id="stepup-error" class="alert-error hidden"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="stepup-cancel" data-i18n="confirm.cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="stepup-ok" data-i18n="stepup.confirm">Confirm</button>
       </div>
     </div>
   </div>

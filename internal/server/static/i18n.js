@@ -126,6 +126,7 @@ const TRANSLATIONS = {
     "edit.created_success": "Item created successfully",
     "edit.saved_success": "Changes saved",
     "edit.save_error": "Error saving: ",
+    "edit.conflict": "This item changed in another window. Reloaded it; review before saving again.",
 
     // Delete Modal
     "delete.title": "Delete Item",
@@ -155,6 +156,14 @@ const TRANSLATIONS = {
     "confirm.discard_title": "Discard changes?",
     "confirm.discard_message": "There are unsaved changes. Do you want to exit edit mode?",
 
+    // Step-up
+    "stepup.title": "Confirm your master password",
+    "stepup.desc": "Editing or deleting items requires reauthentication. The step-up session lasts 5 minutes.",
+    "stepup.placeholder": "Master password",
+    "stepup.confirm": "Confirm",
+    "stepup.required": "Enter your master password.",
+    "stepup.failed": "Reauthentication failed.",
+
     // Password Strength
     "strength.empty": "Empty",
     "strength.weak": "Weak",
@@ -182,7 +191,7 @@ const TRANSLATIONS = {
     // Extension Connect
     "ext.token_label": "Extension token",
     "ext.modal_title": "Chrome Extension",
-    "ext.modal_desc": "Token copied. In Chrome: click LocalPass icon → Configure token → paste and save. Then use «Fill this page» on login.",
+    "ext.pair_desc": "Pairing code: {0}\n\nIn Chrome: open LocalPass → Pair extension → enter this code. It expires in 2 minutes and can be used once. The extension never receives your master token; editing stays in the dashboard.",
 
     // Autostart
     "autostart.confirm_enable_title": "Start on system boot",
@@ -339,6 +348,7 @@ const TRANSLATIONS = {
     "edit.created_success": "Item criado com sucesso",
     "edit.saved_success": "Alterações salvas",
     "edit.save_error": "Erro ao salvar: ",
+    "edit.conflict": "Este item foi alterado em outra janela. Recarregamos; revise antes de salvar de novo.",
 
     // Delete Modal
     "delete.title": "Excluir Item",
@@ -368,6 +378,14 @@ const TRANSLATIONS = {
     "confirm.discard_title": "Descartar alterações?",
     "confirm.discard_message": "Existem alterações não salvas. Deseja sair do modo de edição?",
 
+    // Step-up
+    "stepup.title": "Confirme sua senha mestra",
+    "stepup.desc": "Editar ou excluir itens exige reautenticação. A sessão de step-up dura 5 minutos.",
+    "stepup.placeholder": "Senha mestra",
+    "stepup.confirm": "Confirmar",
+    "stepup.required": "Digite sua senha mestra.",
+    "stepup.failed": "Falha na reautenticação.",
+
     // Password Strength
     "strength.empty": "Vazia",
     "strength.weak": "Fraca",
@@ -395,7 +413,7 @@ const TRANSLATIONS = {
     // Extension Connect
     "ext.token_label": "Token da extensão",
     "ext.modal_title": "Extensão Chrome",
-    "ext.modal_desc": "Token copiado. No Chrome: ícone LocalPass → Configurar token → cole e salve. Depois use «Preencher esta página» no login.",
+    "ext.pair_desc": "Código de pareamento: {0}\n\nNo Chrome: abra o LocalPass → Parear extensão → digite este código. Ele expira em 2 minutos e só pode ser usado uma vez. A extensão nunca recebe o token principal; edição fica no dashboard.",
 
     // Autostart
     "autostart.confirm_enable_title": "Iniciar com o sistema",
@@ -552,6 +570,7 @@ const TRANSLATIONS = {
     "edit.created_success": "Elemento creado con éxito",
     "edit.saved_success": "Cambios guardados",
     "edit.save_error": "Error al guardar: ",
+    "edit.conflict": "Este elemento cambió en otra ventana. Lo recargamos; revísalo antes de guardar de nuevo.",
 
     // Delete Modal
     "delete.title": "Eliminar Elemento",
@@ -581,6 +600,14 @@ const TRANSLATIONS = {
     "confirm.discard_title": "¿Descartar cambios?",
     "confirm.discard_message": "Hay cambios no guardados. ¿Desea salir del modo de edición?",
 
+    // Step-up
+    "stepup.title": "Confirme su contraseña maestra",
+    "stepup.desc": "Editar o eliminar elementos requiere reautenticación. La sesión de step-up dura 5 minutos.",
+    "stepup.placeholder": "Contraseña maestra",
+    "stepup.confirm": "Confirmar",
+    "stepup.required": "Ingrese su contraseña maestra.",
+    "stepup.failed": "Falló la reautenticación.",
+
     // Password Strength
     "strength.empty": "Vacía",
     "strength.weak": "Débil",
@@ -608,7 +635,7 @@ const TRANSLATIONS = {
     // Extension Connect
     "ext.token_label": "Token de la extensión",
     "ext.modal_title": "Extensión de Chrome",
-    "ext.modal_desc": "Token copiado. En Chrome: clic en el icono de LocalPass → Configurar token → pegar y guardar. Luego use «Rellenar esta página» en el inicio de sesión.",
+    "ext.pair_desc": "Código de emparejamiento: {0}\n\nEn Chrome: abra LocalPass → Emparejar extensión → ingrese este código. Expira en 2 minutos y solo se puede usar una vez. La extensión nunca recibe el token principal; la edición queda en el dashboard.",
 
     // Autostart
     "autostart.confirm_enable_title": "Iniciar con el sistema",
