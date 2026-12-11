@@ -487,6 +487,35 @@ func TestP0InvalidTOTPRejected(t *testing.T) {
 	}
 }
 
+// Porta explícita no item não é reaproveitada em outra porta.
+func TestP0OriginPortBinding(t *testing.T) {
+	env := newTestEnv(t)
+	extToken := env.pairExtension(testOriginA)
+	item := env.createSite("example.com", "https://example.com:8443/login", "user", "pw", "", "")
+	id := item["id"].(string)
+	headers := env.extHeaders(testOriginA, extToken)
+
+	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
+	var creds []extensionCredential
+	decodeJSON(t, w, &creds)
+	if len(creds) != 0 {
+		t.Fatalf("item de :8443 não pode casar na porta padrão: %+v", creds)
+	}
+
+	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+		"itemId": id, "origin": "https://example.com", "tabId": 1, "frameId": 0,
+	}, headers)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("fill em porta padrão: esperava 403, obteve %d", w.Code)
+	}
+	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+		"itemId": id, "origin": "https://example.com:8443", "tabId": 1, "frameId": 0,
+	}, headers)
+	if w.Code != http.StatusOK {
+		t.Fatalf("fill na porta correta: esperava 200, obteve %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // Auto-lock: match/status não renovam atividade; fill renova.
 func TestP0MatchDoesNotRenewActivity(t *testing.T) {
 	env := newTestEnv(t)

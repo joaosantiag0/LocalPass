@@ -346,7 +346,7 @@ func (s *Server) handleExtensionMatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []extensionCredential{})
 		return
 	}
-	creds, err := s.matchCredentials(host)
+	creds, err := s.matchCredentials(origin)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -368,20 +368,51 @@ func normalizeWebOrigin(raw string) string {
 	return strings.ToLower(u.Scheme + "://" + u.Host)
 }
 
-func (s *Server) itemMatchesOrigin(item *vault.Item, originHost string) bool {
+func (s *Server) itemMatchesOrigin(item *vault.Item, origin string) bool {
 	switch item.Type {
 	case vault.TypeSite:
 		if item.Site == nil {
 			return false
 		}
-		return domainHostForSite(item.Site) == originHost
+		rawURL := strings.TrimSpace(item.Site.URL)
+		if rawURL == "" {
+			rawURL = strings.TrimSpace(item.Site.Domain)
+		}
+		return urlMatchesOrigin(rawURL, origin)
 	case vault.TypePassword:
 		if item.Password == nil {
 			return false
 		}
-		return domainHostFromURL(item.Password.URL) == originHost
+		return urlMatchesOrigin(item.Password.URL, origin)
 	}
 	return false
+}
+
+// urlMatchesOrigin compara host registrável e, quando a URL do item tem porta
+// explícita, exige a mesma porta. HTTPS pode substituir HTTP salvo (upgrade),
+// mas HTTP na aba é bloqueado antes do fill.
+func urlMatchesOrigin(rawURL, origin string) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return false
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	iu, err := url.Parse(rawURL)
+	if err != nil || iu.Host == "" {
+		return false
+	}
+	ou, err := url.Parse(origin)
+	if err != nil || ou.Host == "" {
+		return false
+	}
+	itemHost := strings.TrimPrefix(strings.ToLower(iu.Hostname()), "www.")
+	originHost := strings.TrimPrefix(strings.ToLower(ou.Hostname()), "www.")
+	if itemHost == "" || itemHost != originHost {
+		return false
+	}
+	return iu.Port() == ou.Port()
 }
 
 func (s *Server) handleExtensionFill(w http.ResponseWriter, r *http.Request) {
@@ -427,7 +458,7 @@ func (s *Server) handleExtensionFill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "item não encontrado")
 		return
 	}
-	if !s.itemMatchesOrigin(item, originHost) {
+	if !s.itemMatchesOrigin(item, origin) {
 		writeErr(w, http.StatusForbidden, "item não pertence à origem da aba")
 		return
 	}
@@ -612,7 +643,7 @@ func (s *Server) handleExtensionTOTPDeprecated(w http.ResponseWriter, r *http.Re
 	writeErr(w, http.StatusGone, "o código 2FA agora é entregue apenas no preenchimento autorizado")
 }
 
-func (s *Server) matchCredentials(host string) ([]extensionCredential, error) {
+func (s *Server) matchCredentials(origin string) ([]extensionCredential, error) {
 	summaries, err := s.vault.List("")
 	if err != nil {
 		return nil, err
@@ -625,11 +656,7 @@ func (s *Server) matchCredentials(host string) ([]extensionCredential, error) {
 		}
 		switch item.Type {
 		case vault.TypeSite:
-			if item.Site == nil {
-				continue
-			}
-			siteHost := domainHostForSite(item.Site)
-			if siteHost != host {
+			if item.Site == nil || !s.itemMatchesOrigin(item, origin) {
 				continue
 			}
 			for i, acc := range item.Site.Accounts {
@@ -643,10 +670,7 @@ func (s *Server) matchCredentials(host string) ([]extensionCredential, error) {
 				})
 			}
 		case vault.TypePassword:
-			if item.Password == nil {
-				continue
-			}
-			if domainHostFromURL(item.Password.URL) != host {
+			if item.Password == nil || !s.itemMatchesOrigin(item, origin) {
 				continue
 			}
 			out = append(out, extensionCredential{
