@@ -598,64 +598,10 @@ func (s *Server) cleanupGrantsLocked() {
 }
 
 func (s *Server) handleExtensionSave(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	if !s.requireExtension(w, r) {
-		return
-	}
-	if !s.vault.IsUnlocked() {
-		writeErr(w, http.StatusLocked, "cofre bloqueado")
-		return
-	}
-
-	var req struct {
-		Origin   string `json:"origin"`
-		URL      string `json:"url"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Label    string `json:"label"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "JSON inválido")
-		return
-	}
-	origin := normalizeWebOrigin(req.Origin)
-	if origin == "" || !strings.HasPrefix(origin, "https://") {
-		writeErr(w, http.StatusForbidden, "salvar só é permitido em páginas HTTPS")
-		return
-	}
-	host := domainHostFromURL(origin)
-	pageURL := strings.TrimSpace(req.URL)
-	if pageURL == "" {
-		pageURL = origin
-	}
-	if domainHostFromURL(pageURL) != host {
-		writeErr(w, http.StatusBadRequest, "URL incoerente com a origem da aba")
-		return
-	}
-	username := strings.TrimSpace(req.Username)
-	password := strings.TrimSpace(req.Password)
-	if password == "" {
-		writeErr(w, http.StatusBadRequest, "senha obrigatória")
-		return
-	}
-	label := strings.TrimSpace(req.Label)
-	if label == "" {
-		label = username
-		if label == "" {
-			label = host
-		}
-	}
-	item, err := s.vault.UpsertSiteAccount(host, pageURL, username, password, label)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.touchActivity()
-	s.audit("extension", "item.save", origin, item.ID, 0, "")
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "itemId": item.ID})
+	// P0: a extensão é somente leitura/preenchimento. Novos logins e edições
+	// acontecem no dashboard, com step-up. Mantemos a rota para devolver um
+	// erro explícito a extensões antigas em vez de aceitar escrita sem contexto.
+	writeErr(w, http.StatusGone, "salvar pela extensão foi removido; use o dashboard")
 }
 
 func (s *Server) handleExtensionConnectDeprecated(w http.ResponseWriter, r *http.Request) {

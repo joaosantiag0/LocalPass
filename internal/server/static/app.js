@@ -1515,7 +1515,7 @@ $("import-file").addEventListener("change", async (e) => {
 
   try {
     const text = await file.text();
-    const headers = { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json", "X-LocalPass-Client": "dashboard" };
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch("/api/import/bitwarden", {
       method: "POST",
