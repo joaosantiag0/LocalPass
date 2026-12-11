@@ -100,8 +100,10 @@ Uso:
 No app: Ferramentas → Iniciar com o sistema
 
 Variáveis:
-  LOCALPASS_DB    Caminho do vault.db
-  LOCALPASS_ADDR  Endereço (padrão 127.0.0.1:17890)`)
+  LOCALPASS_DB               Caminho do vault.db
+  LOCALPASS_ADDR             Endereço (padrão 127.0.0.1:17890; não-loopback é recusado)
+  LOCALPASS_ALLOW_NONLOOPBACK=1  Permite endereço não-loopback (não recomendado)
+  LOCALPASS_EXTENSION_ID     ID/origem exata da extensão permitida no pareamento`)
 }
 
 func runServer(args []string) {
@@ -126,6 +128,9 @@ func runServer(args []string) {
 	addr := "127.0.0.1:17890"
 	if a := os.Getenv("LOCALPASS_ADDR"); a != "" {
 		addr = a
+	}
+	if !isLoopbackAddr(addr) && os.Getenv("LOCALPASS_ALLOW_NONLOOPBACK") != "1" {
+		log.Fatalf("LOCALPASS_ADDR=%q não é loopback; use LOCALPASS_ALLOW_NONLOOPBACK=1 para assumir o risco", addr)
 	}
 
 	handler := server.New(v).Handler()
@@ -166,6 +171,19 @@ func runServer(args []string) {
 	if err := http.Serve(ln, handler); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func openBrowser(url string) {

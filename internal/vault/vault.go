@@ -64,10 +64,16 @@ func Open(path string) (*Vault, error) {
 	_, _ = db.Exec("PRAGMA synchronous = NORMAL;")
 	_, _ = db.Exec("PRAGMA foreign_keys = ON;")
 
+	v := &Vault{path: path, db: db}
+	if err := v.initSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	_ = os.Chmod(path, 0600)
 	_ = os.Chmod(path+"-wal", 0600)
 	_ = os.Chmod(path+"-shm", 0600)
-	return &Vault{path: path, db: db}, nil
+	return v, nil
 }
 
 func (v *Vault) Close() error {
@@ -104,9 +110,40 @@ func (v *Vault) initSchema() error {
 	return err
 }
 
+// EnsureSchema makes sure the meta/items tables exist for an existing vault file.
+// It is safe to call on every Open.
+func (v *Vault) EnsureSchema() error {
+	return v.initSchema()
+}
+
+// SetMeta stores a non-secret, plaintext value used for local configuration
+// (for example the paired extension origin). Items themselves are always encrypted.
+func (v *Vault) SetMeta(key, value string) error {
+	if err := v.EnsureSchema(); err != nil {
+		return err
+	}
+	_, err := v.db.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (v *Vault) GetMeta(key string) (string, error) {
+	if err := v.EnsureSchema(); err != nil {
+		return "", err
+	}
+	return v.metaString(key)
+}
+
+func (v *Vault) DeleteMeta(key string) error {
+	if err := v.EnsureSchema(); err != nil {
+		return err
+	}
+	_, err := v.db.Exec(`DELETE FROM meta WHERE key = ?`, key)
+	return err
+}
+
 func (v *Vault) Create(masterPassword string) error {
-	if len(masterPassword) < 8 {
-		return errors.New("use pelo menos 8 caracteres na senha mestra")
+	if len(masterPassword) < 12 {
+		return errors.New("use pelo menos 12 caracteres na senha mestra")
 	}
 	var count int
 	if err := v.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta'`).Scan(&count); err == nil && count > 0 {
@@ -193,6 +230,38 @@ func (v *Vault) Unlock(masterPassword string) error {
 	v.mu.Unlock()
 	_ = v.MigrateLegacyTitles()
 	return nil
+}
+
+// VerifyPassword checks the master password against the stored verifier without
+// unlocking or replacing the in-memory key. It is used for step-up reauthentication.
+func (v *Vault) VerifyPassword(masterPassword string) error {
+	saltStr, err := v.metaString("salt")
+	if err != nil {
+		return errors.New("cofre não configurado")
+	}
+	salt, err := crypto.DecodeSalt(saltStr)
+	if err != nil {
+		return err
+	}
+	paramsJSON, err := v.metaString("kdf")
+	if err != nil {
+		return err
+	}
+	var params crypto.KDFParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return err
+	}
+	verifierStr, err := v.metaString("verifier")
+	if err != nil {
+		return err
+	}
+	verifierBlob, err := crypto.DecodeBlob(verifierStr)
+	if err != nil {
+		return err
+	}
+	key := crypto.DeriveKey(masterPassword, salt, params)
+	defer crypto.Zeroize(key)
+	return crypto.CheckKey(key, verifierBlob)
 }
 
 func (v *Vault) Lock() {
@@ -447,6 +516,14 @@ func (v *Vault) Save(item *Item) error {
 
 func (v *Vault) upsert(item *Item, blob []byte) error {
 	ts := time.Now().Unix()
+	// Garante que updatedAt avança mesmo em duas gravações no mesmo segundo.
+	// Isso é usado como versão otimista para detectar conflitos no PUT.
+	var prev int64
+	if err := v.db.QueryRow(`SELECT updated_at FROM items WHERE id = ?`, item.ID).Scan(&prev); err == nil {
+		if ts <= prev {
+			ts = prev + 1
+		}
+	}
 	_, err := v.db.Exec(`
 		INSERT INTO items(id, type, title, payload, updated_at) VALUES(?, ?, '', ?, ?)
 		ON CONFLICT(id) DO UPDATE SET type=excluded.type, title='', payload=excluded.payload, updated_at=excluded.updated_at

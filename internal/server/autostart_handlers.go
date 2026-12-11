@@ -8,12 +8,11 @@ import (
 )
 
 func (s *Server) handleAutostart(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeErr(w, http.StatusUnauthorized, "não autorizado")
-		return
-	}
 	switch r.Method {
 	case http.MethodGet:
+		if !s.requireDashboard(w, r) {
+			return
+		}
 		info, err := autostart.GetInfo()
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
@@ -21,6 +20,9 @@ func (s *Server) handleAutostart(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, info)
 	case http.MethodPost:
+		if !s.requireDashboardMutation(w, r) {
+			return
+		}
 		var body struct {
 			Enable bool `json:"enable"`
 		}

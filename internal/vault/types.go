@@ -42,14 +42,14 @@ type SitePayload struct {
 }
 
 type Item struct {
-	ID        string    `json:"id"`
-	Type      ItemType  `json:"type"`
-	Title     string    `json:"title"`
+	ID        string           `json:"id"`
+	Type      ItemType         `json:"type"`
+	Title     string           `json:"title"`
 	Password  *PasswordPayload `json:"password,omitempty"`
 	Note      *NotePayload     `json:"note,omitempty"`
 	TOTP      *TOTPPayload     `json:"totp,omitempty"`
 	Site      *SitePayload     `json:"site,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	UpdatedAt time.Time        `json:"updatedAt"`
 }
 
 type ItemSummary struct {
