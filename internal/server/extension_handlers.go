@@ -458,6 +458,10 @@ func (s *Server) handleExtensionFill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "origem inválida")
 		return
 	}
+	if req.TabID < 0 || req.FrameID < 0 {
+		writeErr(w, http.StatusBadRequest, "tabId/frameId inválidos")
+		return
+	}
 	if !strings.HasPrefix(origin, "https://") {
 		writeErr(w, http.StatusForbidden, "preenchimento bloqueado em páginas HTTP")
 		return
