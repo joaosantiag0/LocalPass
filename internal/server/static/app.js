@@ -21,19 +21,23 @@ const $ = (id) => document.getElementById(id);
 // API CLIENT
 // ========================================================
 async function api(path, opts = {}) {
+  const method = (opts.method || "GET").toUpperCase();
+  const isMutation = method !== "GET" && method !== "HEAD";
   const headers = {
     "Content-Type": "application/json",
     "X-LocalPass-Client": "dashboard",
     ...(opts.headers || {}),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (stepUpToken && stepUpExpires > Date.now() && /^(PUT|DELETE)$/i.test(opts.method || "")) {
+  // Qualquer mutação envia o step-up; rotas que não exigem simplesmente o
+  // ignoram. Se o servidor exigir e o token estiver vencido, pede a senha e
+  // tenta de novo uma vez.
+  if (isMutation && stepUpToken && stepUpExpires > Date.now()) {
     headers["X-LocalPass-Step-Up"] = stepUpToken;
   }
   const res = await fetch(API + path, { ...opts, headers, cache: "no-store" });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    // Sessão expirada por auto-lock: limpa o DOM e volta para a tela de unlock.
     const isAuthCall =
       path === "/api/vault/unlock" || path === "/api/vault/create" || path === "/api/vault/stepup";
     if (res.status === 401 && token && !isAuthCall) {
@@ -43,6 +47,20 @@ async function api(path, opts = {}) {
     }
     const err = new Error(data.error || res.statusText);
     err.status = res.status;
+    if (
+      res.status === 403 &&
+      isMutation &&
+      token &&
+      path !== "/api/vault/stepup" &&
+      !opts._stepUpRetry &&
+      /step-up/i.test(err.message)
+    ) {
+      resetStepUp();
+      const ok = await ensureStepUp();
+      if (ok) {
+        return api(path, { ...opts, _stepUpRetry: true });
+      }
+    }
     throw err;
   }
   return data;
@@ -132,8 +150,38 @@ $("confirm-modal-cancel-icon").addEventListener("click", () => closeConfirm(fals
 // ========================================================
 // STEP-UP (reautenticação para PUT/DELETE)
 // ========================================================
+let stepUpResolver = null;
+
+// Fecha o modal de step-up e resolve a promise pendente. Usado também pelo
+// lock/showAuth para não deixar o modal (nem a senha digitada) no DOM oculto.
+function closeStepUp(result = false) {
+  const modal = $("stepup-modal");
+  const input = $("stepup-password");
+  const errorEl = $("stepup-error");
+  if (modal) modal.classList.add("hidden");
+  if (input) {
+    input.value = "";
+    input.type = "password";
+    input.onkeydown = null;
+  }
+  if (errorEl) errorEl.classList.add("hidden");
+  if ($("stepup-ok")) {
+    $("stepup-ok").disabled = false;
+    $("stepup-ok").onclick = null;
+  }
+  if ($("stepup-cancel")) $("stepup-cancel").onclick = null;
+  if ($("stepup-cancel-icon")) $("stepup-cancel-icon").onclick = null;
+  if (stepUpResolver) {
+    const resolve = stepUpResolver;
+    stepUpResolver = null;
+    resolve(result);
+  }
+}
+
 function requestStepUp() {
   return new Promise((resolve) => {
+    closeStepUp(false);
+    stepUpResolver = resolve;
     const modal = $("stepup-modal");
     const input = $("stepup-password");
     const errorEl = $("stepup-error");
@@ -141,15 +189,6 @@ function requestStepUp() {
     errorEl.classList.add("hidden");
     modal.classList.remove("hidden");
     setTimeout(() => input.focus(), 50);
-
-    const cleanup = () => {
-      modal.classList.add("hidden");
-      input.value = "";
-      errorEl.classList.add("hidden");
-      $("stepup-ok").onclick = null;
-      $("stepup-cancel").onclick = null;
-      $("stepup-cancel-icon").onclick = null;
-    };
 
     const submit = async () => {
       const pw = input.value;
@@ -166,8 +205,7 @@ function requestStepUp() {
         });
         stepUpToken = res.stepUpToken;
         stepUpExpires = Date.parse(res.expiresAt) || (Date.now() + 5 * 60 * 1000);
-        cleanup();
-        resolve(true);
+        closeStepUp(true);
       } catch (err) {
         errorEl.textContent = err.message || I18n.t("stepup.failed");
         errorEl.classList.remove("hidden");
@@ -179,8 +217,8 @@ function requestStepUp() {
     };
 
     $("stepup-ok").onclick = submit;
-    $("stepup-cancel").onclick = () => { cleanup(); resolve(false); };
-    $("stepup-cancel-icon").onclick = () => { cleanup(); resolve(false); };
+    $("stepup-cancel").onclick = () => closeStepUp(false);
+    $("stepup-cancel-icon").onclick = () => closeStepUp(false);
     input.onkeydown = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -205,14 +243,28 @@ function showAuth(create) {
   $("auth-screen").classList.remove("hidden");
   $("main-screen").classList.add("hidden");
 
-  // Não deixar segredo/edit form residente no DOM após lock/auto-lock.
+  // Não deixar segredo/edit form/lista residentes no DOM após lock/auto-lock.
   clearInterval(totpInterval);
   totpInterval = null;
   editingItem = null;
   editMode = false;
   selectedId = null;
+  items = [];
   $("detail").innerHTML = "";
+  $("item-list").innerHTML = "";
+  $("list-empty").classList.add("hidden");
+  if (searchInput) searchInput.value = "";
+  if (clearSearchBtn) clearSearchBtn.classList.add("hidden");
+  closeAllDropdowns();
+  closeGeneratorModal();
+  $("gen-password-display").textContent = "";
+  closeStepUp(false);
+  if (!$("confirm-modal").classList.contains("hidden")) closeConfirm(false);
   resetStepUp();
+
+  // Vault antigo pode ter senha curta: o mínimo de 12 vale só na criação.
+  $("master-password").minLength = create ? 12 : 0;
+  $("master-password-confirm").minLength = create ? 12 : 0;
 
   $("auth-hint").textContent = create
     ? I18n.t("auth.subtitle_create")
@@ -333,15 +385,24 @@ $("vault-path-container").addEventListener("click", () => {
 
 // Lock Button
 $("lock-btn").addEventListener("click", async () => {
+  let exists = true;
   try {
     await api("/api/vault/lock", { method: "POST" });
-  } catch (_) {}
-  token = "";
-  resetStepUp();
-  showToast(I18n.t("toast.vault_locked"), "info");
-  const status = await api("/api/status");
-  setVaultPath("");
-  showAuth(!status.exists);
+  } catch (_) {
+    // Mesmo com falha de rede, o dashboard esquece o token local.
+  } finally {
+    token = "";
+    resetStepUp();
+    showToast(I18n.t("toast.vault_locked"), "info");
+    try {
+      const status = await api("/api/status");
+      exists = Boolean(status.exists);
+      setVaultPath("");
+    } catch (_) {
+      // Se o status falhar, ainda assim limpa a tela e mostra o unlock.
+    }
+    showAuth(!exists);
+  }
 });
 
 // ========================================================
@@ -935,7 +996,8 @@ function renderEditForm(item) {
         <div class="form-group">
           <label for="f-password">${escapeHtml(I18n.t("field.password"))}</label>
           <div class="input-with-action">
-            <input type="password" id="f-password" value="${escapeAttr(p.password || "")}" placeholder="••••••••••••" />
+            <input type="password" id="f-password" value="" placeholder="••••••••••••" autocomplete="new-password" />
+            <button type="button" class="btn-icon" id="f-pw-reveal-btn" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
             <button type="button" class="btn-icon" id="f-pw-gen-btn" title="${escapeAttr(I18n.t("edit.generate_password_title"))}">⚡</button>
           </div>
         </div>
@@ -953,7 +1015,7 @@ function renderEditForm(item) {
       <div class="form-row">
         <div class="form-group">
           <label for="f-domain">${escapeHtml(I18n.t("edit.domain_label"))}</label>
-          <input type="text" id="f-domain" value="${escapeAttr(s.domain || "")}" placeholder="example.com" ${item.id ? "readonly style='opacity:0.75'" : ""} />
+          <input type="text" id="f-domain" value="${escapeAttr(s.domain || "")}" placeholder="example.com" />
         </div>
         <div class="form-group">
           <label for="f-url">${escapeHtml(I18n.t("field.url"))}</label>
@@ -983,7 +1045,10 @@ function renderEditForm(item) {
     fieldsHtml = `
       <div class="form-group">
         <label for="f-secret">${escapeHtml(I18n.t("edit.totp_secret_label"))}</label>
-        <input type="text" id="f-secret" value="${escapeAttr(t.secret || "")}" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" style="font-family: var(--font-mono); letter-spacing: 0.05em;" />
+        <div class="input-with-action">
+          <input type="password" id="f-secret" value="${escapeAttr(t.secret || "")}" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" style="font-family: var(--font-mono); letter-spacing: 0.05em;" />
+          <button type="button" class="btn-icon" id="f-secret-reveal-btn" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
+        </div>
         <span style="font-size:0.75rem; color:var(--text-muted); display:inline-block; margin-top:0.35rem;">
           ${escapeHtml(I18n.t("edit.totp_secret_hint"))}
         </span>
@@ -1035,13 +1100,17 @@ function renderAccountEditBox(acc, i) {
         <div class="form-group">
           <label>${escapeHtml(I18n.t("field.password"))}</label>
           <div class="input-with-action">
-            <input type="password" class="acc-password" value="${escapeAttr(acc.password || "")}" placeholder="••••••••••••" />
+            <input type="password" class="acc-password" value="" placeholder="••••••••••••" autocomplete="new-password" />
+            <button type="button" class="btn-icon acc-reveal-pw" data-index="${i}" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
             <button type="button" class="btn-icon btn-acc-gen" data-index="${i}" title="${escapeAttr(I18n.t("edit.generate_password_title"))}">⚡</button>
           </div>
         </div>
         <div class="form-group">
           <label>${escapeHtml(I18n.t("edit.acc_totp"))}</label>
-          <input type="text" class="acc-totp" value="${escapeAttr(acc.totp || "")}" placeholder="Base32 TOTP secret" autocomplete="off" />
+          <div class="input-with-action">
+            <input type="password" class="acc-totp" value="${escapeAttr(acc.totp || "")}" placeholder="Base32 TOTP secret" autocomplete="off" />
+            <button type="button" class="btn-icon acc-reveal-totp" data-index="${i}" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
+          </div>
         </div>
       </div>
       <div class="form-group">
@@ -1066,35 +1135,63 @@ function bindEditForm(item) {
   // Save button
   $("btn-save-item").onclick = () => saveItemChanges(item);
 
+  // Senha existente não vai para value=; o botão de revelar a carrega sob demanda.
+  const pwInput = $("f-password");
+  if (pwInput) {
+    pwInput.addEventListener("input", () => {
+      pwInput.dataset.dirty = "1";
+    });
+    const reveal = $("f-pw-reveal-btn");
+    if (reveal) {
+      reveal.onclick = () => {
+        if (!pwInput.value && pwInput.dataset.dirty !== "1") {
+          pwInput.value = item.password?.password || "";
+        }
+        pwInput.type = pwInput.type === "password" ? "text" : "password";
+      };
+    }
+  }
+  if ($("f-secret-reveal-btn")) {
+    $("f-secret-reveal-btn").onclick = () => {
+      const secret = $("f-secret");
+      if (!secret) return;
+      secret.type = secret.type === "password" ? "text" : "password";
+    };
+  }
+
   // Password Generator shortcut for single password
   const pwGenBtn = $("f-pw-gen-btn");
   if (pwGenBtn) {
-    pwGenBtn.onclick = () => openGeneratorForInput($("f-password"));
+    pwGenBtn.onclick = () => {
+      if (pwInput) pwInput.dataset.dirty = "1";
+      openGeneratorForInput($("f-password"));
+    };
   }
 
   // Site accounts handlers
   if (item.type === "site") {
     $("btn-add-account").onclick = () => {
-      const currentAccs = collectSiteAccountsFromDOM();
+      const currentAccs = collectSiteAccountsFromDOM(item.site?.accounts || []);
       currentAccs.push({ label: "", username: "", password: "", totp: "", notes: "" });
       item.site = item.site || {};
       item.site.accounts = currentAccs;
       $("accounts-edit-container").innerHTML = currentAccs.map((acc, i) => renderAccountEditBox(acc, i)).join("");
-      bindSiteAccountButtons();
+      bindSiteAccountButtons(currentAccs);
     };
 
-    bindSiteAccountButtons();
+    bindSiteAccountButtons(item.site?.accounts || []);
   }
 }
 
-function bindSiteAccountButtons() {
+function bindSiteAccountButtons(accounts = []) {
   document.querySelectorAll(".btn-remove-acc").forEach((btn) => {
     btn.onclick = () => {
       const idx = parseInt(btn.getAttribute("data-index"), 10);
-      const accs = collectSiteAccountsFromDOM();
+      const accs = collectSiteAccountsFromDOM(accounts);
       accs.splice(idx, 1);
       $("accounts-edit-container").innerHTML = accs.map((acc, i) => renderAccountEditBox(acc, i)).join("");
-      bindSiteAccountButtons();
+      if (editingItem) editingItem.site = { ...(editingItem.site || {}), accounts: accs };
+      bindSiteAccountButtons(accs);
     };
   });
 
@@ -1104,20 +1201,85 @@ function bindSiteAccountButtons() {
       const card = document.querySelector(`.account-edit-box[data-acc-index="${idx}"]`);
       if (card) {
         const input = card.querySelector(".acc-password");
+        if (input) input.dataset.dirty = "1";
         openGeneratorForInput(input);
       }
     };
   });
+
+  document.querySelectorAll(".acc-reveal-pw").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = parseInt(btn.getAttribute("data-index"), 10);
+      const input = document.querySelector(`.account-edit-box[data-acc-index="${idx}"] .acc-password`);
+      if (!input) return;
+      if (!input.value && input.dataset.dirty !== "1") {
+        input.value = accounts[idx]?.password || "";
+      }
+      input.type = input.type === "password" ? "text" : "password";
+    };
+  });
+
+  document.querySelectorAll(".acc-reveal-totp").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = parseInt(btn.getAttribute("data-index"), 10);
+      const input = document.querySelector(`.account-edit-box[data-acc-index="${idx}"] .acc-totp`);
+      if (!input) return;
+      input.type = input.type === "password" ? "text" : "password";
+    };
+  });
 }
 
-function collectSiteAccountsFromDOM() {
-  return [...document.querySelectorAll(".account-edit-box")].map((box) => ({
-    label: box.querySelector(".acc-label")?.value.trim() || "",
-    username: box.querySelector(".acc-username")?.value.trim() || "",
-    password: box.querySelector(".acc-password")?.value || "",
-    totp: box.querySelector(".acc-totp")?.value.trim() || "",
-    notes: box.querySelector(".acc-notes")?.value || "",
-  }));
+function collectSiteAccountsFromDOM(fallback = []) {
+  return [...document.querySelectorAll(".account-edit-box")].map((box, i) => {
+    const pwInput = box.querySelector(".acc-password");
+    let password = "";
+    if (pwInput?.value) {
+      password = pwInput.value;
+    } else if (pwInput?.dataset.dirty === "1") {
+      password = "";
+    } else {
+      password = fallback[i]?.password || "";
+    }
+    return {
+      label: box.querySelector(".acc-label")?.value.trim() || "",
+      username: box.querySelector(".acc-username")?.value.trim() || "",
+      password,
+      totp: box.querySelector(".acc-totp")?.value.trim() || "",
+      notes: box.querySelector(".acc-notes")?.value || "",
+    };
+  });
+}
+
+// Mesma normalização usada pelo servidor para comparar domínios.
+function hostOf(value) {
+  let raw = String(value || "").trim();
+  if (!raw) return "";
+  if (!/:\/\//.test(raw)) raw = "https://" + raw;
+  try {
+    return new URL(raw).hostname.toLowerCase().replace(/^www\./, "");
+  } catch (_) {
+    return "";
+  }
+}
+
+function repointURL(url, newHost) {
+  if (!url || !newHost) return url;
+  try {
+    const u = new URL(/:\/\//.test(url) ? url : "https://" + url);
+    u.host = newHost;
+    return u.toString();
+  } catch (_) {
+    return url;
+  }
+}
+
+async function confirmDomainChange(oldHost, newHost) {
+  return showConfirm(
+    I18n.t("edit.domain_change_title"),
+    I18n.t("edit.domain_change_desc", oldHost || "—", newHost || "—"),
+    I18n.t("edit.domain_change_confirm"),
+    true
+  );
 }
 
 async function saveItemChanges(prev) {
@@ -1135,20 +1297,47 @@ async function saveItemChanges(prev) {
     title,
     updatedAt: prev.updatedAt,
   };
+  let confirmDomain = "";
 
   if (prev.type === "password") {
+    const pwInput = $("f-password");
+    const password = pwInput && pwInput.value === "" && pwInput.dataset.dirty !== "1"
+      ? (prev.password?.password || "")
+      : (pwInput?.value || "");
+    const newURL = $("f-url").value.trim();
+    if (!isNew) {
+      const oldHost = hostOf(prev.password?.url);
+      const newHost = hostOf(newURL);
+      if (oldHost && newHost && oldHost !== newHost) {
+        if (!(await confirmDomainChange(oldHost, newHost))) return;
+        confirmDomain = `${oldHost}->${newHost}`;
+      }
+    }
     body.password = {
-      url: $("f-url").value.trim(),
+      url: newURL,
       username: $("f-username").value.trim(),
-      password: $("f-password").value,
+      password,
       notes: $("f-notes").value,
     };
   } else if (prev.type === "site") {
+    let domain = $("f-domain")?.value.trim() || "";
+    let url = $("f-url")?.value.trim() || "";
+    if (!isNew) {
+      const oldHost = hostOf(prev.site?.domain || prev.site?.url);
+      const newHost = hostOf(domain);
+      if (oldHost && newHost && oldHost !== newHost) {
+        // Se a URL continuar no host antigo, reaponta junto para manter
+        // domínio e URL coerentes (o servidor confirma A->B).
+        if (url && hostOf(url) === oldHost) url = repointURL(url, newHost);
+        if (!(await confirmDomainChange(oldHost, newHost))) return;
+        confirmDomain = `${oldHost}->${newHost}`;
+      }
+    }
     body.site = {
-      domain: $("f-domain")?.value.trim() || prev.site?.domain || "",
-      url: $("f-url")?.value.trim() || "",
+      domain,
+      url,
       notes: prev.site?.notes || "",
-      accounts: collectSiteAccountsFromDOM(),
+      accounts: collectSiteAccountsFromDOM(prev.site?.accounts || []),
     };
   } else if (prev.type === "note") {
     body.note = {
@@ -1159,11 +1348,11 @@ async function saveItemChanges(prev) {
       secret: $("f-secret").value.trim(),
     };
   }
+  if (confirmDomain) body.confirmDomain = confirmDomain;
 
-  if (!isNew) {
-    const ok = await ensureStepUp();
-    if (!ok) return;
-  }
+  // Toda criação/edição exige step-up (inclusive POST de item novo).
+  const ok = await ensureStepUp();
+  if (!ok) return;
 
   try {
     let saved;
@@ -1181,15 +1370,25 @@ async function saveItemChanges(prev) {
     await openItem(saved.id);
   } catch (err) {
     if (err.status === 403 && String(err.message).toLowerCase().includes("step-up")) {
-      resetStepUp();
-      const ok = await ensureStepUp();
-      if (ok) return saveItemChanges(prev);
+      // api() já pediu a senha e tentou de novo; se veio até aqui, o usuário
+      // cancelou ou a senha falhou.
       return;
     }
     if (err.status === 409) {
-      showToast(I18n.t("edit.conflict"), "error");
-      await refreshList();
-      await openItem(prev.id);
+      // Preserva o rascunho; só recarrega se o usuário pedir.
+      const reload = await showConfirm(
+        I18n.t("edit.conflict_title"),
+        I18n.t("edit.conflict_keep"),
+        I18n.t("edit.reload"),
+        false
+      );
+      if (reload) {
+        editMode = false;
+        await refreshList();
+        await openItem(prev.id);
+      } else {
+        showToast(I18n.t("edit.conflict_kept"), "info");
+      }
       return;
     }
     showToast(I18n.t("edit.save_error") + err.message, "error");
@@ -1214,9 +1413,7 @@ async function confirmDeleteItem(id, title) {
     renderEmptyDetail();
   } catch (err) {
     if (err.status === 403 && String(err.message).toLowerCase().includes("step-up")) {
-      resetStepUp();
-      const retry = await ensureStepUp();
-      if (retry) return confirmDeleteItem(id, title);
+      // api() já cuidou do step-up.
       return;
     }
     showToast(I18n.t("delete.error") + err.message, "error");
@@ -1349,6 +1546,7 @@ async function refreshAutostartLabel() {
 $("extension-connect").onclick = async (e) => {
   e.stopPropagation();
   closeAllDropdowns();
+  if (!(await ensureStepUp())) return;
   try {
     const { code } = await api("/api/extension/pair/code", { method: "POST" });
     await showConfirm(
@@ -1393,6 +1591,7 @@ $("autostart-toggle").onclick = async (e) => {
       false
     );
     if (!ok) return;
+    if (!(await ensureStepUp())) return;
     const info = await api("/api/autostart", {
       method: "POST",
       body: JSON.stringify({ enable }),
@@ -1539,20 +1738,17 @@ $("import-file").addEventListener("change", async (e) => {
   );
   if (!confirmed) return;
 
+  if (!(await ensureStepUp())) return;
+
   try {
     const text = await file.text();
-    const headers = { "Content-Type": "application/json", "X-LocalPass-Client": "dashboard" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch("/api/import/bitwarden", {
-      method: "POST",
-      headers,
-      body: text,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || res.statusText);
-
+    const data = await api("/api/import/bitwarden", { method: "POST", body: text });
     const dup = data.duplicates ? I18n.t("import.duplicates_removed", data.duplicates) : "";
     showToast(I18n.t("import.success", data.sites, data.accounts, data.notes, dup), "success");
+    if (data.failed) {
+      showToast(I18n.t("import.partial", data.failed), "error");
+    }
+    // Recarrega sempre: o relatório pode ter gravado menos do que o arquivo.
     await refreshList();
   } catch (err) {
     showToast(I18n.t("import.error") + err.message, "error");
@@ -1568,6 +1764,7 @@ $("merge-domain").onclick = async () => {
     true
   );
   if (!confirmed) return;
+  if (!(await ensureStepUp())) return;
 
   try {
     const data = await api("/api/vault/merge-by-domain", { method: "POST" });
@@ -1587,6 +1784,7 @@ $("dedup-sites").onclick = async () => {
     true
   );
   if (!confirmed) return;
+  if (!(await ensureStepUp())) return;
   try {
     const data = await api("/api/vault/dedup", { method: "POST" });
     showToast(I18n.t("dedup.success", data.removed, data.sites), "success");
