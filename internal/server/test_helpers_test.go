@@ -99,7 +99,7 @@ func (e *testEnv) stepUp() string {
 
 func (e *testEnv) pairExtension(origin string) string {
 	e.t.Helper()
-	w := e.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, e.dashboardHeaders(""))
+	w := e.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, e.dashboardHeaders(e.stepUp()))
 	if w.Code != http.StatusOK {
 		e.t.Fatalf("pair code falhou: %d %s", w.Code, w.Body.String())
 	}
@@ -140,7 +140,7 @@ func (e *testEnv) createSite(domain, url, username, password, totp, notes string
 			}},
 		},
 	}
-	w := e.do(http.MethodPost, "/api/items", body, e.dashboardHeaders(""))
+	w := e.do(http.MethodPost, "/api/items", body, e.dashboardHeaders(e.stepUp()))
 	if w.Code != http.StatusOK {
 		e.t.Fatalf("create site falhou: %d %s", w.Code, w.Body.String())
 	}

@@ -2,9 +2,11 @@ package server
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,7 +47,10 @@ func hashToken(token string) string {
 }
 
 func (s *Server) loadPersistedExtension() {
-	origin, _ := s.vault.GetMeta(metaExtOrigin)
+	origin, err := s.vault.GetMeta(metaExtOrigin)
+	if err != nil && err != sql.ErrNoRows {
+		log.Printf("localpass: ler origem da extensão: %v", err)
+	}
 	hash, _ := s.vault.GetMeta(metaExtTokenHash)
 	expiresStr, _ := s.vault.GetMeta(metaExtExpires)
 
@@ -55,8 +60,9 @@ func (s *Server) loadPersistedExtension() {
 		if persistedOrigin != s.envExtOrigin {
 			hash = ""
 			expiresStr = ""
-			_ = s.vault.DeleteMeta(metaExtTokenHash)
-			_ = s.vault.DeleteMeta(metaExtExpires)
+			if err := s.vault.DeleteMetaMany([]string{metaExtTokenHash, metaExtExpires}); err != nil {
+				log.Printf("localpass: limpar credencial antiga da extensão: %v", err)
+			}
 		}
 	} else if persistedOrigin != "" {
 		s.pairedExtOrigin = persistedOrigin
@@ -69,33 +75,45 @@ func (s *Server) loadPersistedExtension() {
 	}
 }
 
-func (s *Server) setExtensionCredential(origin, token string) time.Time {
+// setExtensionCredential persiste memória+banco sob o mesmo lock e propaga
+// erros. Se a gravação falhar, nenhum estado em memória é alterado.
+func (s *Server) setExtensionCredential(origin, token string) (time.Time, error) {
 	expires := time.Now().Add(extTokenTTL)
+	hash := hashToken(token)
 	s.extMu.Lock()
+	defer s.extMu.Unlock()
+	if err := s.vault.SetMetaMany(map[string]string{
+		metaExtOrigin:    origin,
+		metaExtTokenHash: hash,
+		metaExtExpires:   expires.UTC().Format(time.RFC3339),
+	}); err != nil {
+		return time.Time{}, err
+	}
 	s.pairedExtOrigin = origin
-	s.extTokenHash = hashToken(token)
+	s.extTokenHash = hash
 	s.extExpires = expires
-	s.extMu.Unlock()
-	_ = s.vault.SetMeta(metaExtOrigin, origin)
-	_ = s.vault.SetMeta(metaExtTokenHash, hashToken(token))
-	_ = s.vault.SetMeta(metaExtExpires, expires.UTC().Format(time.RFC3339))
-	return expires
+	return expires, nil
 }
 
-func (s *Server) clearExtensionCredential() {
+// clearExtensionCredential só altera a memória depois que o banco confirmou a
+// remoção. Em falha, o pareamento continua válido e o handler responde erro.
+func (s *Server) clearExtensionCredential() error {
 	s.extMu.Lock()
+	defer s.extMu.Unlock()
+	keys := []string{metaExtTokenHash, metaExtExpires}
+	if s.envExtOrigin == "" {
+		keys = append(keys, metaExtOrigin)
+	}
+	if err := s.vault.DeleteMetaMany(keys); err != nil {
+		return err
+	}
 	s.pairedExtOrigin = s.envExtOrigin
 	s.extTokenHash = ""
 	s.extExpires = time.Time{}
 	s.pairCode = ""
 	s.pairCodeExpires = time.Time{}
 	s.pairAttempts = 0
-	s.extMu.Unlock()
-	_ = s.vault.DeleteMeta(metaExtTokenHash)
-	_ = s.vault.DeleteMeta(metaExtExpires)
-	if s.envExtOrigin == "" {
-		_ = s.vault.DeleteMeta(metaExtOrigin)
-	}
+	return nil
 }
 
 func (s *Server) extensionTokenValid(token string) bool {
@@ -146,6 +164,9 @@ func (s *Server) handleExtensionPairCode(w http.ResponseWriter, r *http.Request)
 	if !s.requireDashboardMutation(w, r) {
 		return
 	}
+	if !s.requireStepUp(w, r) {
+		return
+	}
 	code := randomPairCode()
 	s.extMu.Lock()
 	s.pairCode = code
@@ -190,15 +211,16 @@ func (s *Server) handleExtensionPair(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	s.extMu.RLock()
-	code := s.pairCode
-	exp := s.pairCodeExpires
-	attempts := s.pairAttempts
-	s.extMu.RUnlock()
-	if code == "" || time.Now().After(exp) || attempts >= 10 || !secureEqual(strings.TrimSpace(req.Code), code) {
-		s.extMu.Lock()
+	// Compara e consome o código na mesma seção crítica (compare-and-clear):
+	// duas requisições paralelas com o mesmo código não podem parear duas vezes.
+	s.extMu.Lock()
+	now := time.Now()
+	valid := s.pairCode != "" && !now.After(s.pairCodeExpires) &&
+		s.pairAttempts < maxPairAttempts &&
+		secureEqual(strings.TrimSpace(req.Code), s.pairCode)
+	if !valid {
 		s.pairAttempts++
-		if s.pairAttempts >= 10 {
+		if s.pairAttempts >= maxPairAttempts {
 			s.pairCode = ""
 			s.pairCodeExpires = time.Time{}
 		}
@@ -206,15 +228,17 @@ func (s *Server) handleExtensionPair(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "código de pareamento inválido ou expirado")
 		return
 	}
-
-	s.extMu.Lock()
 	s.pairCode = ""
 	s.pairCodeExpires = time.Time{}
 	s.pairAttempts = 0
 	s.extMu.Unlock()
 
 	token := randomToken()
-	expires := s.setExtensionCredential(origin, token)
+	expires, err := s.setExtensionCredential(origin, token)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "não foi possível salvar o pareamento")
+		return
+	}
 	s.audit("extension", "extension.pair", origin, "", 0, "")
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"token":     token,
@@ -231,7 +255,13 @@ func (s *Server) handleExtensionRevoke(w http.ResponseWriter, r *http.Request) {
 	if !s.requireDashboardMutation(w, r) {
 		return
 	}
-	s.clearExtensionCredential()
+	// Revogação é defensiva (não exige step-up), mas só confirma sucesso
+	// depois que o banco removeu a credencial.
+	if err := s.clearExtensionCredential(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "não foi possível revogar o pareamento; tente novamente")
+		return
+	}
+	s.clearFillGrants()
 	s.audit("dashboard", "extension.revoke", r.Header.Get("Origin"), "", 0, "")
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 }
@@ -259,41 +289,33 @@ func (s *Server) handleExtensionUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.limiter.mu.Lock()
-	if time.Now().Before(s.limiter.lockedUntil) {
-		remaining := int(s.limiter.lockedUntil.Sub(time.Now()).Seconds()) + 1
-		s.limiter.mu.Unlock()
+	if remaining, ok := s.limiter.begin(time.Now(), maxStepUpTries); !ok {
 		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Muitas tentativas incorretas. Tente novamente em %d segundos.", remaining))
 		return
 	}
-	s.limiter.mu.Unlock()
 
 	var req passwordReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.limiter.abort()
 		writeErr(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
 	if err := s.vault.Unlock(req.Password); err != nil {
-		s.limiter.mu.Lock()
-		s.limiter.failures++
-		if s.limiter.failures >= 5 {
-			s.limiter.lockedUntil = time.Now().Add(30 * time.Second)
-			s.limiter.failures = 0
-		}
-		s.limiter.mu.Unlock()
+		s.limiter.failSimple(time.Now(), maxStepUpTries)
 		writeErr(w, http.StatusUnauthorized, "senha mestra incorreta")
 		return
 	}
-	s.limiter.mu.Lock()
-	s.limiter.failures = 0
-	s.limiter.lockedUntil = time.Time{}
-	s.limiter.mu.Unlock()
+	s.limiter.success()
 
 	s.extMu.RLock()
 	origin := s.pairedExtOrigin
 	s.extMu.RUnlock()
 	token := randomToken()
-	expires := s.setExtensionCredential(origin, token)
+	expires, err := s.setExtensionCredential(origin, token)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "não foi possível renovar a credencial da extensão")
+		return
+	}
 	s.touchActivity()
 	s.audit("extension", "extension.unlock", origin, "", 0, "")
 	// A extensão recebe somente a credencial escopada, nunca o token do dashboard.
@@ -313,6 +335,7 @@ func (s *Server) handleExtensionLock(w http.ResponseWriter, r *http.Request) {
 	}
 	s.vault.Lock()
 	s.clearToken()
+	s.clearEphemeralState()
 	s.audit("extension", "extension.lock", "", "", 0, "")
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 }
@@ -489,6 +512,11 @@ func (s *Server) handleExtensionFill(w http.ResponseWriter, r *http.Request) {
 	expires := time.Now().Add(s.fillGrantTTL)
 	s.fillMu.Lock()
 	s.cleanupGrantsLocked()
+	if len(s.fillGrants) >= maxActiveGrants {
+		s.fillMu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, "muitos grants ativos; aguarde alguns segundos")
+		return
+	}
 	s.fillGrants[grantID] = &fillGrant{
 		Origin:       origin,
 		TabID:        req.TabID,

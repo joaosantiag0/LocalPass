@@ -61,7 +61,7 @@ func TestP0ExtensionIDFromEnv(t *testing.T) {
 	t.Setenv("LOCALPASS_EXTENSION_ID", "cccccccccccccccccccccccccccccccc")
 	env := newTestEnv(t)
 
-	w := env.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, env.dashboardHeaders(""))
+	w := env.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
 	if w.Code != http.StatusOK {
 		t.Fatalf("pair code: %d %s", w.Code, w.Body.String())
 	}
@@ -463,8 +463,9 @@ func TestP0InvalidTOTPRejected(t *testing.T) {
 			want: "Base32",
 		},
 	}
+	stepUp := env.stepUp()
 	for _, tc := range cases {
-		w := env.do(http.MethodPost, "/api/items", tc.body, env.dashboardHeaders(""))
+		w := env.do(http.MethodPost, "/api/items", tc.body, env.dashboardHeaders(stepUp))
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%s: esperava 400, obteve %d: %s", tc.name, w.Code, w.Body.String())
 		}
@@ -476,7 +477,7 @@ func TestP0InvalidTOTPRejected(t *testing.T) {
 	// otpauth válido é normalizado para o secret Base32.
 	w := env.do(http.MethodPost, "/api/items", map[string]interface{}{
 		"type": "totp", "title": "ok", "totp": map[string]string{"secret": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=6&period=30&algorithm=SHA1"},
-	}, env.dashboardHeaders(""))
+	}, env.dashboardHeaders(stepUp))
 	if w.Code != http.StatusOK {
 		t.Fatalf("otpauth válido: %d %s", w.Code, w.Body.String())
 	}

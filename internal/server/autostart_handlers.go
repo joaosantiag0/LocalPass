@@ -23,6 +23,9 @@ func (s *Server) handleAutostart(w http.ResponseWriter, r *http.Request) {
 		if !s.requireDashboardMutation(w, r) {
 			return
 		}
+		if !s.requireStepUp(w, r) {
+			return
+		}
 		var body struct {
 			Enable bool `json:"enable"`
 		}
