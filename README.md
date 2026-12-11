@@ -144,10 +144,11 @@ The encrypted SQLite database is stored locally by default at:
 - **Symmetric Cipher:** **XChaCha20-Poly1305** authenticated encryption with random 192-bit nonces for every encrypted item.
 - **Localhost Boundary:** The HTTP server binds exclusively to loopback (`127.0.0.1`) and rejects non-loopback `LOCALPASS_ADDR` unless `LOCALPASS_ALLOW_NONLOOPBACK=1`. `Host` and `Origin` are validated exactly.
 - **Session Tokens:** The dashboard token lives only in memory (not `sessionStorage`/`localStorage`). Locking the vault invalidates it and purges keys from memory.
-- **Step-up for writes:** `PUT`/`DELETE /api/items` require a short-lived (5 min) step-up token obtained by re-entering the master password. The extension token is **always rejected** by `/api/items` (read and write).
+- **Step-up for writes:** every vault mutation requires a short-lived (5 min) step-up token obtained by re-entering the master password: `POST`/`PUT`/`DELETE /api/items`, Bitwarden import, merge-by-domain, dedup, autostart toggle and pairing-code generation. `POST /api/items` only creates: the server generates the ID and rejects an existing ID (updates go through `PUT`, which is a real `updated_at` compare-and-swap). The extension token is **always rejected** by `/api/items` (read and write).
 - **Extension isolation:** the extension gets only a scoped credential from a one-time pairing code. `match` is metadata-only; the secret leaves the vault only through `POST /api/extension/fill` + a single-use `redeem` grant (45 s, bound to origin/tab/frame/item). There is no `/api/items` access and no master token in the extension.
 - **Dashboard hardening:** strict CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, no inline event handlers, and secrets are never interpolated into `onclick`/attributes.
-- **Auto-lock:** 15 minutes of inactivity; `match`, `status` and badge polling do **not** renew activity. Only unlock, fill and explicit dashboard mutations do.
+- **Auto-lock:** 15 minutes of inactivity; `match`, `status` and badge polling do **not** renew activity. Only unlock, fill and explicit dashboard mutations do. Every lock also clears pending fill grants, consumed-grant replay state and any pairing code.
+- **HTTP limits:** request bodies are capped (1 MiB globally, 32 MiB for Bitwarden import), the server sets read-header/read/write/idle timeouts, and unlock/step-up/pairing attempts are reserved under a lock before password derivation so parallel bursts cannot bypass the rate limit. Active fill grants are capped per server.
 
 
 ---
