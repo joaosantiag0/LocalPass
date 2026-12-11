@@ -8,6 +8,12 @@
 
   if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id) return;
 
+  // Upgrade 0.1.x: a versão antiga gravava a senha pendente no sessionStorage
+  // da própria página. Remove a chave legada em qualquer página.
+  try {
+    sessionStorage.removeItem("__lp_pending_login__");
+  } catch (_) {}
+
   function visible(el) {
     if (!el || el.disabled || el.readOnly) return false;
     const st = window.getComputedStyle(el);
@@ -46,27 +52,31 @@
     return pws[0] || null;
   }
 
-  function findOTPField() {
-    const selectors = [
-      'input[autocomplete="one-time-code"]',
-      'input[name*="otp" i]',
-      'input[name*="totp" i]',
-      'input[name*="code" i]',
-      'input[name*="token" i]',
-      'input[id*="otp" i]',
-      'input[id*="totp" i]',
-      'input[id*="code" i]',
-      'input[inputmode="numeric"]',
-    ];
-    for (const sel of selectors) {
-      const el = document.querySelector(sel);
-      if (visible(el)) return el;
+  // Heurística restrita: só autocomplete="one-time-code" ou nomes/id com o
+  // token isolado otp/totp/2fa. Nunca um input genérico de 6/8 dígitos nem
+  // name*=code/token (cupom, busca, CEP etc.).
+  function looksLikeOTP(el) {
+    const autocomplete = (el.getAttribute("autocomplete") || "").toLowerCase();
+    if (autocomplete.split(/\s+/).includes("one-time-code")) return true;
+    const token = /(^|[^a-z0-9])(otp|totp|2fa)([^a-z0-9]|$)/;
+    const name = (el.getAttribute("name") || "").toLowerCase();
+    const id = (el.getAttribute("id") || "").toLowerCase();
+    return token.test(name) || token.test(id);
+  }
+
+  function findOTPField(user, pw) {
+    const used = new Set([user, pw].filter(Boolean));
+    const form = (pw && pw.closest("form")) || (user && user.closest("form"));
+    // Prefere o mesmo formulário do login; só depois olha a página toda.
+    const scopes = form ? [form, document] : [document];
+    for (const scope of scopes) {
+      const candidates = [...scope.querySelectorAll("input")].filter(
+        (el) => visible(el) && !used.has(el)
+      );
+      const match = candidates.find(looksLikeOTP);
+      if (match) return match;
     }
-    const inputs = [...document.querySelectorAll("input")].filter(visible);
-    return inputs.find((el) => {
-      const max = el.getAttribute("maxlength");
-      return max === "6" || max === "8";
-    });
+    return null;
   }
 
   function setValue(el, value) {
@@ -87,7 +97,7 @@
     setValue(user, msg.username);
     setValue(pw, msg.password);
     if (msg.totpCode) {
-      const otp = findOTPField();
+      const otp = findOTPField(user, pw);
       if (otp) setValue(otp, msg.totpCode);
     }
     return Boolean(user && msg.username) || Boolean(pw && msg.password) || Boolean(msg.totpCode);

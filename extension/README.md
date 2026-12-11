@@ -50,7 +50,9 @@ Para editar, excluir ou ver notas, use **Editar no dashboard** (ou o dashboard d
 - Preenchimento é bloqueado em `http://` por padrão.
 - A UI de preenchimento é o popup da extensão (fora do DOM da página); a página não consegue disparar fill.
 - O content script só aceita mensagem do próprio background da extensão e confere `location.origin`.
-- O pareamento exige `Origin` exato quando presente; `Origin` ausente só é aceito com a credencial escopada válida.
+- O pareamento exige `Origin` exato quando presente; `Origin` ausente só é aceito com a credencial escopada válida. Gerar o código de pareamento no dashboard exige step-up.
+- O botão **Lock** do popup só mostra a tela bloqueada depois que o servidor confirma. Se o POST falhar, o popup mostra um erro e orienta bloquear pelo dashboard (o cofre continua aberto no servidor).
+- O content script remove do `sessionStorage` da página a chave legada `__lp_pending_login__` que a versão 0.1.x gravava, e só procura campo 2FA por `autocomplete="one-time-code"` ou nome/id com `otp`/`totp`/`2fa` isolado.
 - Ainda é HTTP em loopback no P0: port squatting e um processo local que leia o perfil do Chrome continuam no modelo de ameaça (endurecido, mas não resolvido). O P1 substitui por Native Messaging com challenge-response/E2E e UI em iframe.
 - Preenchimento no frame principal: se o formulário estiver num iframe, o P0 não preenche (limitação registrada para o P1).
 - 2FA autônomo (item `totp` sem site) não aparece no preenchimento da aba; use o dashboard.

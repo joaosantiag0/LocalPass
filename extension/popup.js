@@ -208,7 +208,14 @@ $("unlock-form").addEventListener("submit", async (e) => {
 });
 
 $("lock-btn").addEventListener("click", async () => {
-  await send({ type: "lock" });
+  const res = await send({ type: "lock" });
+  if (!res?.ok) {
+    // Não fingir bloqueio: mostra o erro e orienta fechar pelo dashboard.
+    const err = $("list-error");
+    err.textContent = ExtI18n.t("err.lock_failed_dashboard");
+    err.classList.remove("hidden");
+    return;
+  }
   showView("locked");
 });
 

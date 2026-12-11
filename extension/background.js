@@ -217,9 +217,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "lock") {
+        // Só confirma o bloqueio se o servidor confirmar. Falha silenciosa aqui
+        // fazia o popup afirmar "bloqueado" com o cofre ainda aberto.
         try {
           await lpApi("/api/extension/lock", { method: "POST" });
-        } catch (_) {}
+        } catch (e) {
+          sendResponse({
+            ok: false,
+            error: e.message || "falha ao bloquear no servidor",
+            status: e.status,
+          });
+          return;
+        }
         await updateActiveTabBadge();
         sendResponse({ ok: true });
         return;

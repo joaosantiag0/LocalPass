@@ -58,8 +58,12 @@ func TestP0ExtensionStaticHasNoVaultAccessOrPageSecrets(t *testing.T) {
 	if strings.Contains(api, "/api/vault/unlock") {
 		t.Fatalf("extensão não pode desbloquear guardando token principal")
 	}
-	if strings.Contains(content, "sessionStorage") || strings.Contains(content, "localStorage") {
+	// Pode apenas remover a chave legada da 0.1.x; nunca gravar no storage da página.
+	if strings.Contains(content, "sessionStorage.setItem") || strings.Contains(content, "localStorage.setItem") {
 		t.Fatalf("content script não pode gravar segredo em storage da página")
+	}
+	if !strings.Contains(content, "__lp_pending_login__") {
+		t.Fatalf("content script deve remover a chave legada __lp_pending_login__")
 	}
 	if strings.Contains(content, "shadowRoot") || strings.Contains(content, "attachShadow") {
 		t.Fatalf("não deve existir UI em shadow root no DOM da página")

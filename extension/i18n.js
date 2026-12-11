@@ -97,6 +97,7 @@ const EXT_TRANSLATIONS = {
     // Errors & Alerts
     "err.open_http": "Open an http/https page to fill",
     "err.reload_page": "Reload the page and try again",
+    "err.lock_failed_dashboard": "Could not lock on the server. Use the Lock button in the dashboard.",
 
     // Options Page & Popup header
     "options.title": "LocalPass — Extension",
@@ -262,6 +263,7 @@ const EXT_TRANSLATIONS = {
     // Errors & Alerts
     "err.open_http": "Abra uma página http/https para preencher",
     "err.reload_page": "Recarregue a página e tente de novo",
+    "err.lock_failed_dashboard": "Não foi possível bloquear no servidor. Use o botão Bloquear no dashboard.",
 
     // Options Page & Popup header
     "options.title": "LocalPass — extensão",
@@ -427,6 +429,7 @@ const EXT_TRANSLATIONS = {
     // Errors & Alerts
     "err.open_http": "Abra una página http/https para rellenar",
     "err.reload_page": "Recargue la página e intente de nuevo",
+    "err.lock_failed_dashboard": "No se pudo bloquear en el servidor. Use el botón Bloquear en el dashboard.",
 
     // Options Page & Popup header
     "options.title": "LocalPass — Extensión",
