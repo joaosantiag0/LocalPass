@@ -412,7 +412,18 @@ func urlMatchesOrigin(rawURL, origin string) bool {
 	if itemHost == "" || itemHost != originHost {
 		return false
 	}
-	return iu.Port() == ou.Port()
+	return normalizedPort(iu) == normalizedPort(ou)
+}
+
+func normalizedPort(u *url.URL) string {
+	p := u.Port()
+	switch {
+	case strings.EqualFold(u.Scheme, "https") && p == "443":
+		return ""
+	case strings.EqualFold(u.Scheme, "http") && p == "80":
+		return ""
+	}
+	return p
 }
 
 func (s *Server) handleExtensionFill(w http.ResponseWriter, r *http.Request) {
