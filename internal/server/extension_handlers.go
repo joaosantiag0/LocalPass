@@ -55,6 +55,8 @@ func (s *Server) loadPersistedExtension() {
 		if persistedOrigin != s.envExtOrigin {
 			hash = ""
 			expiresStr = ""
+			_ = s.vault.DeleteMeta(metaExtTokenHash)
+			_ = s.vault.DeleteMeta(metaExtExpires)
 		}
 	} else if persistedOrigin != "" {
 		s.pairedExtOrigin = persistedOrigin
@@ -87,6 +89,7 @@ func (s *Server) clearExtensionCredential() {
 	s.extExpires = time.Time{}
 	s.pairCode = ""
 	s.pairCodeExpires = time.Time{}
+	s.pairAttempts = 0
 	s.extMu.Unlock()
 	_ = s.vault.DeleteMeta(metaExtTokenHash)
 	_ = s.vault.DeleteMeta(metaExtExpires)
