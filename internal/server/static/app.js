@@ -1354,6 +1354,24 @@ $("extension-connect").onclick = async (e) => {
   }
 };
 
+$("extension-revoke").onclick = async (e) => {
+  e.stopPropagation();
+  closeAllDropdowns();
+  const ok = await showConfirm(
+    I18n.t("ext.revoke_title"),
+    I18n.t("ext.revoke_desc"),
+    I18n.t("ext.revoke_confirm"),
+    true
+  );
+  if (!ok) return;
+  try {
+    await api("/api/extension/revoke", { method: "POST" });
+    showToast(I18n.t("ext.revoke_success"), "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
 $("autostart-toggle").onclick = async (e) => {
   e.stopPropagation();
   closeAllDropdowns();

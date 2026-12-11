@@ -44,6 +44,16 @@ func TestP0OriginAndExtensionIdentity(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("token principal na extensão: esperava 401, obteve %d", w.Code)
 	}
+
+	// Revogar pelo dashboard invalida a credencial da extensão.
+	w = env.do(http.MethodPost, "/api/extension/revoke", map[string]string{}, env.dashboardHeaders(""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("revoke: esperava 200, obteve %d: %s", w.Code, w.Body.String())
+	}
+	w = env.do(http.MethodGet, "/api/extension/status", nil, env.extHeaders(testOriginA, extToken))
+	if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+		t.Fatalf("após revoke, esperava 401/403, obteve %d", w.Code)
+	}
 }
 
 func TestP0ExtensionIDFromEnv(t *testing.T) {

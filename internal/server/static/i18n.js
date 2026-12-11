@@ -45,6 +45,7 @@ const TRANSLATIONS = {
     "tools.merge_domain": "Merge by Domain",
     "tools.dedup_sites": "Remove duplicate logins",
     "tools.extension_connect": "Connect Chrome extension",
+    "tools.extension_revoke": "Revoke extension pairing",
     "tools.autostart_enable": "Start on system boot",
     "tools.autostart_disable": "Disable start on system boot",
 
@@ -192,6 +193,10 @@ const TRANSLATIONS = {
     "ext.token_label": "Extension token",
     "ext.modal_title": "Chrome Extension",
     "ext.pair_desc": "Pairing code: {0}\n\nIn Chrome: open LocalPass → Pair extension → enter this code. It expires in 2 minutes and can be used once. The extension never receives your master token; editing stays in the dashboard.",
+    "ext.revoke_title": "Revoke extension pairing",
+    "ext.revoke_desc": "This removes the scoped extension credential from the server. The extension will need a new pairing code.",
+    "ext.revoke_confirm": "Revoke",
+    "ext.revoke_success": "Extension pairing revoked.",
 
     // Autostart
     "autostart.confirm_enable_title": "Start on system boot",
@@ -267,6 +272,7 @@ const TRANSLATIONS = {
     "tools.merge_domain": "Unir por Domínio",
     "tools.dedup_sites": "Remover logins duplicados",
     "tools.extension_connect": "Conectar extensão Chrome",
+    "tools.extension_revoke": "Revogar pareamento da extensão",
     "tools.autostart_enable": "Iniciar com o sistema",
     "tools.autostart_disable": "Desativar início com o sistema",
 
@@ -414,6 +420,10 @@ const TRANSLATIONS = {
     "ext.token_label": "Token da extensão",
     "ext.modal_title": "Extensão Chrome",
     "ext.pair_desc": "Código de pareamento: {0}\n\nNo Chrome: abra o LocalPass → Parear extensão → digite este código. Ele expira em 2 minutos e só pode ser usado uma vez. A extensão nunca recebe o token principal; edição fica no dashboard.",
+    "ext.revoke_title": "Revogar pareamento da extensão",
+    "ext.revoke_desc": "Isso remove a credencial escopada da extensão no servidor. Será necessário um novo código de pareamento.",
+    "ext.revoke_confirm": "Revogar",
+    "ext.revoke_success": "Pareamento da extensão revogado.",
 
     // Autostart
     "autostart.confirm_enable_title": "Iniciar com o sistema",
@@ -489,6 +499,7 @@ const TRANSLATIONS = {
     "tools.merge_domain": "Unir por Dominio",
     "tools.dedup_sites": "Eliminar inicios de sesión duplicados",
     "tools.extension_connect": "Conectar extensión de Chrome",
+    "tools.extension_revoke": "Revocar emparejamiento de la extensión",
     "tools.autostart_enable": "Iniciar con el sistema",
     "tools.autostart_disable": "Desactivar inicio con el sistema",
 
@@ -636,6 +647,10 @@ const TRANSLATIONS = {
     "ext.token_label": "Token de la extensión",
     "ext.modal_title": "Extensión de Chrome",
     "ext.pair_desc": "Código de emparejamiento: {0}\n\nEn Chrome: abra LocalPass → Emparejar extensión → ingrese este código. Expira en 2 minutos y solo se puede usar una vez. La extensión nunca recibe el token principal; la edición queda en el dashboard.",
+    "ext.revoke_title": "Revocar emparejamiento de la extensión",
+    "ext.revoke_desc": "Esto elimina la credencial con alcance de la extensión en el servidor. Se necesitará un nuevo código de emparejamiento.",
+    "ext.revoke_confirm": "Revocar",
+    "ext.revoke_success": "Emparejamiento de la extensión revocado.",
 
     // Autostart
     "autostart.confirm_enable_title": "Iniciar con el sistema",
