@@ -1,19 +1,36 @@
 ExtI18n.init((_effectiveLang, storedSetting) => {
-  chrome.storage.local.get(["baseUrl", "lang"], (data) => {
-    if (data.baseUrl) document.getElementById("baseUrl").value = data.baseUrl;
+  chrome.storage.local.get(["lang"], (data) => {
     document.getElementById("lang").value = data.lang || storedSetting || "auto";
   });
 });
 
-document.getElementById("save").onclick = () => {
-  const baseUrl = document.getElementById("baseUrl").value.trim().replace(/\/$/, "");
-  const lang = document.getElementById("lang").value;
-  chrome.storage.local.set({ baseUrl, lang }, () => {
+document.getElementById("pairBtn").onclick = async () => {
+  const code = document.getElementById("pairCode").value.trim();
+  const msg = document.getElementById("pairMsg");
+  msg.textContent = "";
+  try {
+    await lpPair(code);
+    document.getElementById("pairCode").value = "";
+    msg.textContent = ExtI18n.t("pair.success");
+  } catch (e) {
+    msg.textContent = e.message || ExtI18n.t("pair.error");
+  }
+};
+
+document.getElementById("unpairBtn").onclick = async () => {
+  await lpClearToken();
+  document.getElementById("pairMsg").textContent = ExtI18n.t("options.unpaired");
+};
+
+document.getElementById("lang").addEventListener("change", (e) => {
+  const lang = e.target.value;
+  chrome.storage.local.set({ lang }, () => {
     ExtI18n.setLang(lang, () => {
-      document.getElementById("msg").textContent = ExtI18n.t("options.saved");
+      const msg = document.getElementById("msg");
+      msg.textContent = ExtI18n.t("options.saved");
       setTimeout(() => {
-        document.getElementById("msg").textContent = "";
+        msg.textContent = "";
       }, 2500);
     });
   });
-};
+});

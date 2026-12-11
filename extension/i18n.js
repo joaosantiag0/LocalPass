@@ -109,6 +109,22 @@ const EXT_TRANSLATIONS = {
     "options.server_url": "Server URL",
     "options.save": "Save",
     "options.saved": "Saved.",
+    "options.unpair": "Forget pairing on this browser",
+    "options.unpaired": "Pairing removed from this browser. Revoke it in the dashboard too if needed.",
+
+    // Pairing (P0)
+    "pair.title": "Pair extension",
+    "pair.desc": "Open the LocalPass dashboard → Tools → Connect Chrome extension and enter the 8-digit code here. The code expires in 2 minutes and can be used once.",
+    "pair.placeholder": "8-digit code",
+    "pair.btn": "Pair",
+    "pair.error": "Pairing failed",
+    "pair.success": "Extension paired.",
+    "main.no_matches": "No logins saved for this site.",
+    "main.open_dashboard": "Open dashboard",
+    "main.locked_hint": "The vault is locked. Unlock it to see logins.",
+    "detail.open_dashboard": "Edit in dashboard",
+    "detail.totp_hint": "2FA is filled together with the login.",
+    "main.paired_as": "Paired",
 
     // Content Script (inline popup & banner)
     "content.offline_title": "LocalPass Offline",
@@ -258,6 +274,22 @@ const EXT_TRANSLATIONS = {
     "options.server_url": "URL do servidor",
     "options.save": "Salvar",
     "options.saved": "Salvo.",
+    "options.unpair": "Esquecer pareamento neste navegador",
+    "options.unpaired": "Pareamento removido deste navegador. Revogue também no dashboard se necessário.",
+
+    // Pairing (P0)
+    "pair.title": "Parear extensão",
+    "pair.desc": "Abra o dashboard do LocalPass → Ferramentas → Conectar extensão Chrome e digite o código de 8 dígitos aqui. O código expira em 2 minutos e só pode ser usado uma vez.",
+    "pair.placeholder": "Código de 8 dígitos",
+    "pair.btn": "Parear",
+    "pair.error": "Falha no pareamento",
+    "pair.success": "Extensão pareada.",
+    "main.no_matches": "Nenhum login salvo para este site.",
+    "main.open_dashboard": "Abrir dashboard",
+    "main.locked_hint": "O cofre está bloqueado. Desbloqueie para ver os logins.",
+    "detail.open_dashboard": "Editar no dashboard",
+    "detail.totp_hint": "O 2FA é preenchido junto com o login.",
+    "main.paired_as": "Pareada",
 
     // Content Script (inline popup & banner)
     "content.offline_title": "LocalPass Offline",
@@ -407,6 +439,22 @@ const EXT_TRANSLATIONS = {
     "options.server_url": "URL del servidor",
     "options.save": "Guardar",
     "options.saved": "Guardado.",
+    "options.unpair": "Olvidar emparejamiento en este navegador",
+    "options.unpaired": "Emparejamiento eliminado de este navegador. Revócalo también en el dashboard si es necesario.",
+
+    // Pairing (P0)
+    "pair.title": "Emparejar extensión",
+    "pair.desc": "Abra el dashboard de LocalPass → Herramientas → Conectar extensión de Chrome e ingrese el código de 8 dígitos aquí. El código expira en 2 minutos y solo se puede usar una vez.",
+    "pair.placeholder": "Código de 8 dígitos",
+    "pair.btn": "Emparejar",
+    "pair.error": "Falló el emparejamiento",
+    "pair.success": "Extensión emparejada.",
+    "main.no_matches": "No hay inicios de sesión guardados para este sitio.",
+    "main.open_dashboard": "Abrir dashboard",
+    "main.locked_hint": "La bóveda está bloqueada. Desbloquéela para ver los inicios de sesión.",
+    "detail.open_dashboard": "Editar en el dashboard",
+    "detail.totp_hint": "El 2FA se rellena junto con el inicio de sesión.",
+    "main.paired_as": "Emparejada",
 
     // Content Script (inline popup & banner)
     "content.offline_title": "LocalPass Desconectado",

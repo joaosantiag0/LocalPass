@@ -5,7 +5,6 @@
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <!-- TOPBAR WITH BRAND & LANGUAGE CONFIG -->
   <div class="popup-topbar">
     <div class="popup-brand-mini">LocalPass</div>
     <div class="popup-lang-wrap">
@@ -20,10 +19,20 @@
 
   <div id="view-offline" class="view hidden">
     <h1 data-i18n="offline.title">LocalPass</h1>
-    <p id="offline-msg" class="muted" data-i18n-html="offline.msg">Could not connect to LocalPass at <code>127.0.0.1:17890</code>.</p>
-    <p class="muted" data-i18n="offline.hint">Start the app on your PC and click Try again.</p>
+    <p id="offline-msg" class="muted" data-i18n="offline.hint">Start the app on your PC and click Try again.</p>
     <button type="button" id="retry-btn" class="btn" data-i18n="offline.retry">Try again</button>
-    <a class="link" href="http://127.0.0.1:17890" target="_blank" data-i18n="offline.open_browser">Open LocalPass in browser</a>
+    <button type="button" id="offline-open-dashboard" class="btn secondary" data-i18n="main.open_dashboard">Open dashboard</button>
+  </div>
+
+  <div id="view-pair" class="view hidden">
+    <h1 data-i18n="pair.title">Pair extension</h1>
+    <p class="muted" data-i18n="pair.desc">Open the LocalPass dashboard → Tools → Connect Chrome extension and enter the 8-digit code here.</p>
+    <form id="pair-form">
+      <input type="text" id="pair-code" inputmode="numeric" autocomplete="off" maxlength="8" data-i18n-placeholder="pair.placeholder" placeholder="8-digit code" required />
+      <button type="submit" class="btn" data-i18n="pair.btn">Pair</button>
+    </form>
+    <p id="pair-error" class="err hidden"></p>
+    <button type="button" id="pair-open-dashboard" class="btn secondary" data-i18n="main.open_dashboard">Open dashboard</button>
   </div>
 
   <div id="view-locked" class="view hidden">
@@ -34,40 +43,20 @@
       <button type="submit" id="unlock-btn" data-i18n="locked.unlock">Unlock</button>
     </form>
     <p id="unlock-error" class="err hidden"></p>
+    <button type="button" id="locked-open-dashboard" class="btn secondary" data-i18n="main.open_dashboard">Open dashboard</button>
   </div>
 
   <div id="view-main" class="view hidden">
     <header class="top">
-      <input type="search" id="search" data-i18n-placeholder="main.search_placeholder" placeholder="Search…" />
-      <button type="button" id="new-login-btn" class="icon-btn" data-i18n-title="main.new_login_title" title="New login">+</button>
+      <span id="tab-hint" class="muted truncate"></span>
+      <button type="button" id="dashboard-btn" class="icon-btn" title="Dashboard" data-i18n-title="main.open_dashboard">↗</button>
       <button type="button" id="lock-btn" class="icon-btn" data-i18n-title="main.lock_title" title="Lock">🔒</button>
     </header>
-    <p id="tab-hint" class="muted hidden"></p>
     <section class="section">
-      <ul id="list-all" class="list"></ul>
+      <ul id="list-matches" class="list"></ul>
     </section>
-    <p id="list-empty" class="muted hidden" data-i18n="main.empty">No items.</p>
+    <p id="list-empty" class="muted hidden" data-i18n="main.no_matches">No logins saved for this site.</p>
     <p id="list-error" class="err hidden"></p>
-  </div>
-
-  <div id="view-new" class="view hidden">
-    <h1 data-i18n="new.title">New login</h1>
-    <p id="new-url-hint" class="muted"></p>
-    <form id="new-login-form" class="form-stack">
-      <label data-i18n="new.label">Label / Identification</label>
-      <input type="text" id="new-label" data-i18n-placeholder="new.label_placeholder" placeholder="E.g.: Personal, Work" required />
-      <label data-i18n="new.username">Username</label>
-      <input type="text" id="new-username" autocomplete="off" />
-      <label data-i18n="new.password">Password</label>
-      <input type="password" id="new-password" autocomplete="new-password" />
-      <label data-i18n="new.totp">2FA — TOTP secret (Base32, optional)</label>
-      <input type="text" id="new-totp" data-i18n-placeholder="new.totp_placeholder" placeholder="Optional" autocomplete="off" />
-      <div class="btn-row block">
-        <button type="submit" class="btn" data-i18n="new.save">Save</button>
-        <button type="button" id="new-cancel" class="btn secondary" data-i18n="new.cancel">Cancel</button>
-      </div>
-    </form>
-    <p id="new-error" class="err hidden"></p>
   </div>
 
   <div id="modal-detail" class="modal hidden">
@@ -76,65 +65,16 @@
       <div class="field-row">
         <span class="field-label" data-i18n="detail.user">Username</span>
         <code id="detail-user">—</code>
-        <button type="button" class="btn secondary btn-copy" data-copy="user" data-i18n="detail.copy">Copy</button>
-      </div>
-      <div class="field-row">
-        <span class="field-label" data-i18n="detail.pass">Password</span>
-        <code id="detail-pass">—</code>
-        <button type="button" class="btn secondary" id="toggle-pass" data-i18n="detail.show">Show</button>
-        <button type="button" class="btn secondary btn-copy" data-copy="pass" data-i18n="detail.copy">Copy</button>
       </div>
       <div id="detail-totp-block" class="hidden">
-        <div class="field-row">
-          <span class="field-label" data-i18n="detail.totp">2FA Code</span>
-          <code id="detail-totp" class="totp-big">…</code>
-          <button type="button" class="btn secondary btn-copy" data-copy="totp" data-i18n="detail.copy">Copy</button>
-        </div>
-      </div>
-      <div id="detail-no-totp-block" class="hidden">
-        <button type="button" id="detail-add-totp" class="btn secondary btn-add-totp" data-i18n="detail.add_totp">+ Add 2FA</button>
+        <p class="muted" data-i18n="detail.totp_hint">2FA is filled together with the login.</p>
       </div>
       <div class="btn-row block">
         <button type="button" id="detail-fill" class="btn" data-i18n="detail.fill_page">Fill page</button>
-        <button type="button" id="detail-edit" class="btn secondary" data-i18n="detail.edit">Edit</button>
+        <button type="button" id="detail-open-dashboard" class="btn secondary" data-i18n="detail.open_dashboard">Edit in dashboard</button>
         <button type="button" id="detail-close" class="btn secondary" data-i18n="detail.close">Close</button>
       </div>
     </div>
-  </div>
-
-  <div id="view-edit-site" class="view hidden">
-    <h1 data-i18n="edit.title">Edit site</h1>
-    <form id="edit-site-form" class="form-stack">
-      <label data-i18n="edit.site_title">Site title</label>
-      <input type="text" id="edit-site-title" required />
-
-      <div class="form-row-2col">
-        <div>
-          <label data-i18n="edit.domain">Domain</label>
-          <input type="text" id="edit-site-domain" placeholder="example.com" />
-        </div>
-        <div>
-          <label data-i18n="edit.url">URL</label>
-          <input type="text" id="edit-site-url" placeholder="https://example.com" />
-        </div>
-      </div>
-
-      <div class="edit-section-header">
-        <span class="edit-section-title" data-i18n="edit.accounts">Accounts</span>
-        <button type="button" id="edit-site-add-acc-btn" class="btn secondary btn-sm" data-i18n="edit.add_account">+ Add account</button>
-      </div>
-
-      <div id="edit-site-accounts-container"></div>
-
-      <div class="btn-row block" style="margin-top: 12px;">
-        <button type="submit" class="btn" data-i18n="edit.save">Save changes</button>
-        <button type="button" id="edit-site-cancel" class="btn secondary" data-i18n="edit.cancel">Cancel</button>
-      </div>
-      <div class="delete-row">
-        <button type="button" id="edit-site-delete" class="btn-link-danger" data-i18n="edit.delete">Delete site</button>
-      </div>
-    </form>
-    <p id="edit-site-error" class="err hidden"></p>
   </div>
 
   <script src="i18n.js"></script>
