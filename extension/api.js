@@ -61,15 +61,20 @@ async function lpFetchStatus() {
 
 async function lpApi(path, opts = {}, auth = true, clearOn401 = true) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  let usedToken = "";
   if (auth) {
-    const token = await lpGetToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
+    usedToken = await lpGetToken();
+    if (usedToken) headers.Authorization = `Bearer ${usedToken}`;
   }
   const res = await fetchWithTimeout(`${lpBaseUrl()}${path}`, { ...opts, headers }, 5000);
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && clearOn401) {
-    // Credencial revogada/expirada: força um novo pareamento.
-    await lpClearToken();
+  if (res.status === 401 && clearOn401 && usedToken) {
+    // Só apaga se o token usado ainda for o atual (evita corrida com uma
+    // rotação de token feita por outro request de unlock).
+    const current = await chrome.storage.local.get(["extToken"]);
+    if ((current.extToken || "") === usedToken) {
+      await lpClearToken();
+    }
   }
   if (!res.ok) {
     const err = new Error(data.error || `HTTP ${res.status}`);
