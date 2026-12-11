@@ -91,11 +91,50 @@
           <button type="button" class="btn secondary btn-copy" data-copy="totp" data-i18n="detail.copy">Copy</button>
         </div>
       </div>
+      <div id="detail-no-totp-block" class="hidden">
+        <button type="button" id="detail-add-totp" class="btn secondary btn-add-totp" data-i18n="detail.add_totp">+ Add 2FA</button>
+      </div>
       <div class="btn-row block">
         <button type="button" id="detail-fill" class="btn" data-i18n="detail.fill_page">Fill page</button>
+        <button type="button" id="detail-edit" class="btn secondary" data-i18n="detail.edit">Edit</button>
         <button type="button" id="detail-close" class="btn secondary" data-i18n="detail.close">Close</button>
       </div>
     </div>
+  </div>
+
+  <div id="view-edit-site" class="view hidden">
+    <h1 data-i18n="edit.title">Edit site</h1>
+    <form id="edit-site-form" class="form-stack">
+      <label data-i18n="edit.site_title">Site title</label>
+      <input type="text" id="edit-site-title" required />
+
+      <div class="form-row-2col">
+        <div>
+          <label data-i18n="edit.domain">Domain</label>
+          <input type="text" id="edit-site-domain" placeholder="example.com" />
+        </div>
+        <div>
+          <label data-i18n="edit.url">URL</label>
+          <input type="text" id="edit-site-url" placeholder="https://example.com" />
+        </div>
+      </div>
+
+      <div class="edit-section-header">
+        <span class="edit-section-title" data-i18n="edit.accounts">Accounts</span>
+        <button type="button" id="edit-site-add-acc-btn" class="btn secondary btn-sm" data-i18n="edit.add_account">+ Add account</button>
+      </div>
+
+      <div id="edit-site-accounts-container"></div>
+
+      <div class="btn-row block" style="margin-top: 12px;">
+        <button type="submit" class="btn" data-i18n="edit.save">Save changes</button>
+        <button type="button" id="edit-site-cancel" class="btn secondary" data-i18n="edit.cancel">Cancel</button>
+      </div>
+      <div class="delete-row">
+        <button type="button" id="edit-site-delete" class="btn-link-danger" data-i18n="edit.delete">Delete site</button>
+      </div>
+    </form>
+    <p id="edit-site-error" class="err hidden"></p>
   </div>
 
   <script src="i18n.js"></script>

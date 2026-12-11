@@ -3,11 +3,15 @@ const $ = (id) => document.getElementById(id);
 let detailCred = null;
 let detailTotpTimer = null;
 let passVisible = false;
+let editingItem = null;
 
 function showView(name) {
   closeDetailModal();
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
   $(`view-${name}`).classList.remove("hidden");
+  try {
+    if (window.ExtI18n?.apply) ExtI18n.apply();
+  } catch (_) {}
 }
 
 function typeLabel(t) {
@@ -47,6 +51,26 @@ function escapeHtml(s) {
     .replace(/>/g, "&gt;");
 }
 
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g, "&quot;");
+}
+
+function cleanTotpSecret(raw) {
+  if (!raw) return "";
+  raw = String(raw).trim();
+  if (raw.toLowerCase().startsWith("otpauth://")) {
+    try {
+      const u = new URL(raw);
+      const s = u.searchParams.get("secret");
+      if (s) raw = s;
+    } catch (_) {
+      const m = raw.match(/[?&]secret=([A-Za-z0-9]+)/i);
+      if (m && m[1]) raw = m[1];
+    }
+  }
+  return raw.replace(/[\s-]+/g, "").toUpperCase();
+}
+
 function closeDetailModal() {
   clearInterval(detailTotpTimer);
   detailTotpTimer = null;
@@ -71,6 +95,8 @@ async function openCredDetail(cred) {
   $("detail-fill").classList.toggle("hidden", !cred.password);
   const hasTotp = Boolean(cred.hasTotp);
   $("detail-totp-block").classList.toggle("hidden", !hasTotp);
+  const noTotpBlock = $("detail-no-totp-block");
+  if (noTotpBlock) noTotpBlock.classList.toggle("hidden", hasTotp);
   $("modal-detail").classList.remove("hidden");
 
   if (hasTotp) {
@@ -109,6 +135,26 @@ $("detail-fill").onclick = () => {
   fillOnPage(detailCred).then(() => window.close()).catch((err) => alert(err.message));
 };
 
+const detailEditBtn = $("detail-edit");
+if (detailEditBtn) {
+  detailEditBtn.onclick = () => {
+    if (!detailCred) return;
+    const { itemId, accountIndex } = detailCred;
+    closeDetailModal();
+    openSiteEdit(itemId, accountIndex, false);
+  };
+}
+
+const detailAddTotpBtn = $("detail-add-totp");
+if (detailAddTotpBtn) {
+  detailAddTotpBtn.onclick = () => {
+    if (!detailCred) return;
+    const { itemId, accountIndex } = detailCred;
+    closeDetailModal();
+    openSiteEdit(itemId, accountIndex, true);
+  };
+}
+
 function renderCredRow(cred, ul, pinned = false) {
   const li = document.createElement("li");
   if (pinned) li.classList.add("pin-card");
@@ -121,6 +167,7 @@ function renderCredRow(cred, ul, pinned = false) {
       <button type="button" class="btn secondary btn-view">${escapeHtml(ExtI18n.t("main.btn_view"))}</button>
       ${hasFill ? `<button type="button" class="btn secondary btn-fill">${escapeHtml(ExtI18n.t("main.btn_fill"))}</button>` : ""}
       ${cred.hasTotp ? `<button type="button" class="btn secondary btn-totp">${escapeHtml(ExtI18n.t("main.btn_copy_2fa"))}</button>` : ""}
+      <button type="button" class="btn secondary btn-edit">${escapeHtml(ExtI18n.t("main.btn_edit"))}</button>
     </div>
   `;
   li.querySelector(".btn-view").onclick = (e) => {
@@ -135,6 +182,10 @@ function renderCredRow(cred, ul, pinned = false) {
     e.stopPropagation();
     copyCode(cred.itemId, cred.accountIndex);
   });
+  li.querySelector(".btn-edit").onclick = (e) => {
+    e.stopPropagation();
+    openSiteEdit(cred.itemId, cred.accountIndex, false);
+  };
   ul.appendChild(li);
 }
 
@@ -323,15 +374,32 @@ async function openItem(summary) {
   if (summary.type === "site") {
     const item = await lpApi(`/api/items/${summary.id}`);
     const site = item?.site;
-    if (!site?.accounts?.length) return;
+    const accounts = Array.isArray(site?.accounts) ? site.accounts : [];
     const ul = $("list-all");
     ul.innerHTML = "";
-    const back = document.createElement("li");
-    back.className = "item-click";
-    back.innerHTML = `<div class="item-meta">${escapeHtml(ExtI18n.t("main.back"))}</div>`;
-    back.onclick = () => loadVaultList($("search").value.trim());
-    ul.appendChild(back);
-    site.accounts.forEach((acc, i) => {
+
+    const header = document.createElement("li");
+    header.className = "site-view-card";
+    header.innerHTML = `
+      <div class="site-header-nav">
+        <button type="button" class="btn-link" id="site-back-btn">${escapeHtml(ExtI18n.t("main.back"))}</button>
+      </div>
+      <div class="site-header-info">
+        <div class="item-title">${escapeHtml(item.title || site?.domain || "Site")}</div>
+        <div class="item-meta">${escapeHtml(site?.domain || "")}${site?.url ? " · " + escapeHtml(site.url) : ""}</div>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn secondary btn-sm" id="site-edit-btn">${escapeHtml(ExtI18n.t("main.btn_edit_site"))}</button>
+        <button type="button" class="btn secondary btn-sm" id="site-add-acc-btn">${escapeHtml(ExtI18n.t("main.add_account"))}</button>
+      </div>
+    `;
+    ul.appendChild(header);
+
+    header.querySelector("#site-back-btn").onclick = () => loadVaultList($("search").value.trim());
+    header.querySelector("#site-edit-btn").onclick = () => openSiteEdit(item.id, 0, false);
+    header.querySelector("#site-add-acc-btn").onclick = () => openSiteEdit(item.id, accounts.length, false, true);
+
+    accounts.forEach((acc, i) => {
       renderCredRow(
         {
           itemId: summary.id,
@@ -344,6 +412,7 @@ async function openItem(summary) {
         ul
       );
     });
+    return;
   }
 }
 
@@ -420,7 +489,7 @@ $("new-login-form").addEventListener("submit", async (e) => {
       label: $("new-label").value.trim(),
       username: $("new-username").value,
       password: $("new-password").value,
-      totp: $("new-totp").value,
+      totp: cleanTotpSecret($("new-totp").value),
     });
     const curUrl = await activeTabUrl();
     chrome.runtime.sendMessage({ type: "badgeCheck", url: curUrl }).catch(() => {});
@@ -430,6 +499,258 @@ $("new-login-form").addEventListener("submit", async (e) => {
     $("new-error").classList.remove("hidden");
   }
 });
+
+async function openSiteEdit(itemId, focusAccountIndex = 0, focusTotp = false, addAccount = false) {
+  closeDetailModal();
+  $("edit-site-error").classList.add("hidden");
+  try {
+    const item = await lpApi(`/api/items/${itemId}`);
+    editingItem = item;
+
+    let domain = "";
+    let url = "";
+    let accounts = [];
+
+    if (item.type === "site" && item.site) {
+      domain = item.site.domain || "";
+      url = item.site.url || "";
+      accounts = Array.isArray(item.site.accounts) ? item.site.accounts.map((a) => ({ ...a })) : [];
+    } else if (item.type === "password" && item.password) {
+      url = item.password.url || "";
+      domain = hostFromURL(url);
+      accounts = [
+        {
+          label: item.title || "Login",
+          username: item.password.username || "",
+          password: item.password.password || "",
+          totp: "",
+          notes: item.password.notes || "",
+        },
+      ];
+    } else {
+      domain = "";
+      url = "";
+      accounts = [
+        {
+          label: item.title || "Login",
+          username: "",
+          password: "",
+          totp: item.totp?.secret || "",
+          notes: "",
+        },
+      ];
+    }
+
+    if (addAccount || accounts.length === 0) {
+      accounts.push({
+        label: "",
+        username: "",
+        password: "",
+        totp: "",
+        notes: "",
+      });
+      focusAccountIndex = accounts.length - 1;
+    }
+
+    $("edit-site-title").value = item.title || domain || "";
+    $("edit-site-domain").value = domain;
+    $("edit-site-url").value = url;
+
+    renderEditAccounts(accounts);
+    showView("edit-site");
+
+    setTimeout(() => {
+      const cards = document.querySelectorAll(".edit-acc-card");
+      const targetCard = cards[focusAccountIndex] || cards[0];
+      if (targetCard) {
+        if (focusTotp) {
+          const totpInput = targetCard.querySelector(".acc-totp");
+          if (totpInput) {
+            totpInput.focus();
+            totpInput.scrollIntoView({ behavior: "smooth", block: "center" });
+            return;
+          }
+        }
+        targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 80);
+  } catch (err) {
+    alert(err.message || ExtI18n.t("edit.error_save"));
+  }
+}
+
+function renderEditAccounts(accounts) {
+  const container = $("edit-site-accounts-container");
+  container.innerHTML = "";
+
+  accounts.forEach((acc, i) => {
+    const card = document.createElement("div");
+    card.className = "edit-acc-card";
+    card.dataset.index = String(i);
+
+    const hasMultiple = accounts.length > 1;
+
+    card.innerHTML = `
+      <div class="edit-acc-top">
+        <span class="edit-acc-badge">${escapeHtml(ExtI18n.t("edit.account_n", i + 1))}</span>
+        ${hasMultiple ? `<button type="button" class="btn-link-danger btn-remove-acc" data-index="${i}">${escapeHtml(ExtI18n.t("edit.remove_account"))}</button>` : ""}
+      </div>
+
+      <label>${escapeHtml(ExtI18n.t("edit.acc_label"))}</label>
+      <input type="text" class="acc-label" value="${escapeAttr(acc.label || "")}" placeholder="${escapeAttr(ExtI18n.t("edit.acc_label_placeholder"))}" />
+
+      <label>${escapeHtml(ExtI18n.t("edit.username"))}</label>
+      <input type="text" class="acc-username" value="${escapeAttr(acc.username || "")}" autocomplete="off" />
+
+      <label>${escapeHtml(ExtI18n.t("edit.password"))}</label>
+      <div class="input-with-action">
+        <input type="password" class="acc-password" value="${escapeAttr(acc.password || "")}" autocomplete="new-password" />
+        <button type="button" class="btn secondary btn-sm btn-acc-toggle-pw">${escapeHtml(ExtI18n.t("edit.show_pass"))}</button>
+      </div>
+
+      <label>${escapeHtml(ExtI18n.t("edit.totp"))}</label>
+      <input type="text" class="acc-totp" value="${escapeAttr(acc.totp || "")}" placeholder="${escapeAttr(ExtI18n.t("edit.totp_placeholder"))}" autocomplete="off" />
+      <span class="totp-hint">${escapeHtml(ExtI18n.t("edit.totp_hint"))}</span>
+    `;
+
+    const pwInput = card.querySelector(".acc-password");
+    const toggleBtn = card.querySelector(".btn-acc-toggle-pw");
+    toggleBtn.onclick = () => {
+      const isPass = pwInput.type === "password";
+      pwInput.type = isPass ? "text" : "password";
+      toggleBtn.textContent = isPass ? ExtI18n.t("edit.hide_pass") : ExtI18n.t("edit.show_pass");
+    };
+
+    const totpInput = card.querySelector(".acc-totp");
+    totpInput.addEventListener("blur", () => {
+      totpInput.value = cleanTotpSecret(totpInput.value);
+    });
+
+    container.appendChild(card);
+  });
+
+  container.querySelectorAll(".btn-remove-acc").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = parseInt(btn.dataset.index, 10);
+      const accs = collectEditAccountsFromDOM();
+      accs.splice(idx, 1);
+      renderEditAccounts(accs);
+    };
+  });
+}
+
+function collectEditAccountsFromDOM() {
+  return [...document.querySelectorAll(".edit-acc-card")].map((card) => ({
+    label: card.querySelector(".acc-label")?.value.trim() || "",
+    username: card.querySelector(".acc-username")?.value.trim() || "",
+    password: card.querySelector(".acc-password")?.value || "",
+    totp: cleanTotpSecret(card.querySelector(".acc-totp")?.value || ""),
+    notes: "",
+  }));
+}
+
+const editSiteAddAccBtn = $("edit-site-add-acc-btn");
+if (editSiteAddAccBtn) {
+  editSiteAddAccBtn.onclick = () => {
+    const current = collectEditAccountsFromDOM();
+    current.push({
+      label: "",
+      username: "",
+      password: "",
+      totp: "",
+      notes: "",
+    });
+    renderEditAccounts(current);
+    setTimeout(() => {
+      const cards = document.querySelectorAll(".edit-acc-card");
+      const last = cards[cards.length - 1];
+      if (last) {
+        last.scrollIntoView({ behavior: "smooth", block: "center" });
+        last.querySelector(".acc-label")?.focus();
+      }
+    }, 50);
+  };
+}
+
+const editSiteCancelBtn = $("edit-site-cancel");
+if (editSiteCancelBtn) {
+  editSiteCancelBtn.onclick = () => refreshMain();
+}
+
+const editSiteForm = $("edit-site-form");
+if (editSiteForm) {
+  editSiteForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("edit-site-error").classList.add("hidden");
+
+    if (!editingItem) return;
+
+    const title = $("edit-site-title").value.trim();
+    const domain = $("edit-site-domain").value.trim();
+    const url = $("edit-site-url").value.trim();
+
+    if (!title && !domain) {
+      $("edit-site-error").textContent = ExtI18n.t("edit.error_missing");
+      $("edit-site-error").classList.remove("hidden");
+      return;
+    }
+
+    const accounts = collectEditAccountsFromDOM();
+    if (accounts.length === 0) {
+      accounts.push({
+        label: title || domain || "Login",
+        username: "",
+        password: "",
+        totp: "",
+        notes: "",
+      });
+    }
+
+    const payload = {
+      id: editingItem.id,
+      type: "site",
+      title: title || domain,
+      site: {
+        domain: domain || hostFromURL(url),
+        url: url,
+        notes: editingItem.site?.notes || "",
+        accounts: accounts,
+      },
+    };
+
+    try {
+      await lpApi(`/api/items/${editingItem.id}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+
+      const curUrl = await activeTabUrl();
+      chrome.runtime.sendMessage({ type: "badgeCheck", url: curUrl }).catch(() => {});
+
+      await refreshMain();
+    } catch (err) {
+      $("edit-site-error").textContent = err.message || ExtI18n.t("edit.error_save");
+      $("edit-site-error").classList.remove("hidden");
+    }
+  });
+}
+
+const editSiteDeleteBtn = $("edit-site-delete");
+if (editSiteDeleteBtn) {
+  editSiteDeleteBtn.onclick = async () => {
+    if (!editingItem?.id) return;
+    if (!confirm(ExtI18n.t("edit.delete_confirm"))) return;
+    try {
+      await lpApi(`/api/items/${editingItem.id}`, { method: "DELETE" });
+      const curUrl = await activeTabUrl();
+      chrome.runtime.sendMessage({ type: "badgeCheck", url: curUrl }).catch(() => {});
+      await refreshMain();
+    } catch (err) {
+      $("edit-site-error").textContent = err.message || ExtI18n.t("edit.error_save");
+      $("edit-site-error").classList.remove("hidden");
+    }
+  };
+}
 
 $("search").addEventListener("input", () => loadVaultList($("search").value.trim()));
 $("retry-btn").onclick = () => init();
