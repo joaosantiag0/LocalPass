@@ -39,6 +39,15 @@ async function lpClearToken() {
   await chrome.storage.local.remove(PAIR_STORAGE_KEYS);
 }
 
+// Upgrade 0.1.x: remove o token principal e a base URL antigos do storage.
+async function lpMigrateLegacy() {
+  const legacy = await chrome.storage.local.get(["token", "baseUrl"]);
+  const remove = [];
+  if (legacy.token) remove.push("token");
+  if (legacy.baseUrl) remove.push("baseUrl");
+  if (remove.length) await chrome.storage.local.remove(remove);
+}
+
 async function lpHasToken() {
   return Boolean(await lpGetToken());
 }

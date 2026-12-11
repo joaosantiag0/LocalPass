@@ -32,6 +32,7 @@ async function activeTabUrl() {
 }
 
 async function init() {
+  await lpMigrateLegacy().catch(() => {});
   showView("offline");
   try {
     const pub = await lpFetchStatus();

@@ -1,4 +1,5 @@
 ExtI18n.init((_effectiveLang, storedSetting) => {
+  lpMigrateLegacy().catch(() => {});
   chrome.storage.local.get(["lang"], (data) => {
     document.getElementById("lang").value = data.lang || storedSetting || "auto";
   });

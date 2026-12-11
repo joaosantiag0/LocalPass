@@ -2,6 +2,9 @@
 // Nenhum segredo é devolvido ao popup ou ao content script antes do gesto do usuário.
 importScripts("api.js");
 
+// Upgrade 0.1.x: apaga o token principal legado e a base URL livre.
+lpMigrateLegacy().catch(() => {});
+
 function isExtensionPage(sender) {
   return Boolean(
     sender &&
