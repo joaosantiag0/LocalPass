@@ -33,6 +33,14 @@ async function api(path, opts = {}) {
   const res = await fetch(API + path, { ...opts, headers, cache: "no-store" });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // Sessão expirada por auto-lock: limpa o DOM e volta para a tela de unlock.
+    const isAuthCall =
+      path === "/api/vault/unlock" || path === "/api/vault/create" || path === "/api/vault/stepup";
+    if (res.status === 401 && token && !isAuthCall) {
+      token = "";
+      resetStepUp();
+      showAuth(false);
+    }
     const err = new Error(data.error || res.statusText);
     err.status = res.status;
     throw err;
