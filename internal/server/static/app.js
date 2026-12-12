@@ -453,6 +453,10 @@ window.addEventListener("keydown", (e) => {
       closeConfirm(false);
       return;
     }
+    if (!$("devices-modal").classList.contains("hidden")) {
+      closeDevicesModal();
+      return;
+    }
     closeAllDropdowns();
   }
 });
@@ -1056,7 +1060,7 @@ function renderEditForm(item) {
       <div class="form-group">
         <label for="f-secret">${escapeHtml(I18n.t("edit.totp_secret_label"))}</label>
         <div class="input-with-action">
-          <input type="password" id="f-secret" value="${escapeAttr(t.secret || "")}" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" style="font-family: var(--font-mono); letter-spacing: 0.05em;" />
+          <input type="password" id="f-secret" value="" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" style="font-family: var(--font-mono); letter-spacing: 0.05em;" />
           <button type="button" class="btn-icon" id="f-secret-reveal-btn" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
         </div>
         <span style="font-size:0.75rem; color:var(--text-muted); display:inline-block; margin-top:0.35rem;">
@@ -1118,7 +1122,7 @@ function renderAccountEditBox(acc, i) {
         <div class="form-group">
           <label>${escapeHtml(I18n.t("edit.acc_totp"))}</label>
           <div class="input-with-action">
-            <input type="password" class="acc-totp" value="${escapeAttr(acc.totp || "")}" placeholder="Base32 TOTP secret" autocomplete="off" />
+            <input type="password" class="acc-totp" value="" placeholder="Base32 TOTP secret" autocomplete="off" />
             <button type="button" class="btn-icon acc-reveal-totp" data-index="${i}" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
           </div>
         </div>
@@ -1165,8 +1169,18 @@ function bindEditForm(item) {
     $("f-secret-reveal-btn").onclick = () => {
       const secret = $("f-secret");
       if (!secret) return;
+      // Semente existente não vai para value=; carrega só no gesto de revelar.
+      if (!secret.value && secret.dataset.dirty !== "1") {
+        secret.value = item.totp?.secret || "";
+      }
       secret.type = secret.type === "password" ? "text" : "password";
     };
+    const secretInput = $("f-secret");
+    if (secretInput) {
+      secretInput.addEventListener("input", () => {
+        secretInput.dataset.dirty = "1";
+      });
+    }
   }
 
   // Password Generator shortcut for single password
@@ -1234,8 +1248,19 @@ function bindSiteAccountButtons(accounts = []) {
       const idx = parseInt(btn.getAttribute("data-index"), 10);
       const input = document.querySelector(`.account-edit-box[data-acc-index="${idx}"] .acc-totp`);
       if (!input) return;
+      if (!input.value && input.dataset.dirty !== "1") {
+        input.value = accounts[idx]?.totp || "";
+      }
       input.type = input.type === "password" ? "text" : "password";
     };
+  });
+
+  // Campos de segredo marcam "dirty" ao digitar: limpar de propósito não volta
+  // a herdar o valor antigo no save.
+  document.querySelectorAll(".account-edit-box .acc-password, .account-edit-box .acc-totp").forEach((input) => {
+    input.addEventListener("input", () => {
+      input.dataset.dirty = "1";
+    });
   });
 }
 
@@ -1250,11 +1275,20 @@ function collectSiteAccountsFromDOM(fallback = []) {
     } else {
       password = fallback[i]?.password || "";
     }
+    let totp = "";
+    const totpInput = box.querySelector(".acc-totp");
+    if (totpInput?.value) {
+      totp = totpInput.value.trim();
+    } else if (totpInput?.dataset.dirty === "1") {
+      totp = "";
+    } else {
+      totp = fallback[i]?.totp || "";
+    }
     return {
       label: box.querySelector(".acc-label")?.value.trim() || "",
       username: box.querySelector(".acc-username")?.value.trim() || "",
       password,
-      totp: box.querySelector(".acc-totp")?.value.trim() || "",
+      totp,
       notes: box.querySelector(".acc-notes")?.value || "",
     };
   });
@@ -1354,9 +1388,12 @@ async function saveItemChanges(prev) {
       body: $("f-body").value,
     };
   } else if (prev.type === "totp") {
-    body.totp = {
-      secret: $("f-secret").value.trim(),
-    };
+    const secretInput = $("f-secret");
+    const secret =
+      secretInput && secretInput.value === "" && secretInput.dataset.dirty !== "1"
+        ? prev.totp?.secret || ""
+        : secretInput?.value.trim() || "";
+    body.totp = { secret };
   }
   if (confirmDomain) body.confirmDomain = confirmDomain;
 
@@ -1558,7 +1595,7 @@ $("extension-connect").onclick = async (e) => {
   closeAllDropdowns();
   if (!(await ensureStepUp())) return;
   try {
-    const { code } = await api("/api/extension/pair/code", { method: "POST" });
+    const { code } = await api("/api/devices/pair/code", { method: "POST" });
     await showConfirm(
       I18n.t("ext.modal_title"),
       I18n.t("ext.pair_desc", code),
@@ -1570,23 +1607,73 @@ $("extension-connect").onclick = async (e) => {
   }
 };
 
-$("extension-revoke").onclick = async (e) => {
-  e.stopPropagation();
-  closeAllDropdowns();
-  const ok = await showConfirm(
-    I18n.t("ext.revoke_title"),
-    I18n.t("ext.revoke_desc"),
-    I18n.t("ext.revoke_confirm"),
-    true
-  );
-  if (!ok) return;
+function closeDevicesModal() {
+  $("devices-modal").classList.add("hidden");
+}
+
+async function refreshDevicesList() {
+  const list = $("devices-list");
+  list.innerHTML = "";
+  let devices = [];
   try {
-    await api("/api/extension/revoke", { method: "POST" });
-    showToast(I18n.t("ext.revoke_success"), "success");
+    devices = await api("/api/devices");
   } catch (err) {
     showToast(err.message, "error");
+    return;
   }
+  $("devices-empty").classList.toggle("hidden", devices.length > 0);
+  devices.forEach((device) => {
+    const row = document.createElement("div");
+    row.className = "device-row";
+    const info = document.createElement("div");
+    info.className = "device-info";
+    const name = document.createElement("strong");
+    name.textContent = device.name || device.id;
+    const meta = document.createElement("span");
+    meta.className = "device-meta";
+    const created = device.createdAt
+      ? new Date(device.createdAt).toLocaleDateString()
+      : "—";
+    const used = device.lastUsedAt
+      ? new Date(device.lastUsedAt).toLocaleString()
+      : I18n.t("devices.never");
+    meta.textContent = `${I18n.t("devices.created")}: ${created} · ${I18n.t("devices.last_used")}: ${used}`;
+    info.appendChild(name);
+    info.appendChild(meta);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-danger btn-sm";
+    btn.textContent = I18n.t("devices.revoke");
+    btn.addEventListener("click", async () => {
+      const ok = await showConfirm(
+        I18n.t("devices.revoke"),
+        I18n.t("devices.revoke_desc", device.name || device.id),
+        I18n.t("devices.revoke"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await api(`/api/devices/${encodeURIComponent(device.id)}`, { method: "DELETE" });
+        showToast(I18n.t("devices.revoked"), "success");
+        await refreshDevicesList();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    row.appendChild(info);
+    row.appendChild(btn);
+    list.appendChild(row);
+  });
+}
+
+$("extension-devices").onclick = async (e) => {
+  e.stopPropagation();
+  closeAllDropdowns();
+  $("devices-modal").classList.remove("hidden");
+  await refreshDevicesList();
 };
+$("devices-close").onclick = closeDevicesModal;
+$("devices-close-icon").onclick = closeDevicesModal;
 
 $("autostart-toggle").onclick = async (e) => {
   e.stopPropagation();

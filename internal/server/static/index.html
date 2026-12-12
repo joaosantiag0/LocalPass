@@ -188,9 +188,9 @@
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
                 <span data-i18n="tools.extension_connect">Connect Chrome extension</span>
               </button>
-              <button type="button" class="dropdown-item" id="extension-revoke">
+              <button type="button" class="dropdown-item" id="extension-devices">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8h1a4 4 0 0 1 0 8h-1"></path><path d="M6 8H5a4 4 0 0 0 0 8h1"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg>
-                <span data-i18n="tools.extension_revoke">Revoke extension pairing</span>
+                <span data-i18n="tools.extension_devices">Manage paired browsers</span>
               </button>
               <button type="button" class="dropdown-item" id="autostart-toggle">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
@@ -392,6 +392,24 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="confirm-modal-cancel" data-i18n="confirm.cancel">Cancel</button>
         <button type="button" class="btn btn-danger" id="confirm-modal-ok" data-i18n="confirm.confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DEVICES MODAL (pareamento por dispositivo) -->
+  <div id="devices-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 data-i18n="devices.title">Paired browsers</h3>
+        <button type="button" class="btn-icon close-modal" id="devices-close-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-message" data-i18n="devices.desc">Each browser has its own credential. Revoking one does not unpair the others.</p>
+        <div id="devices-list" class="devices-list"></div>
+        <p id="devices-empty" class="confirm-message hidden" data-i18n="devices.empty">No paired browsers yet.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="devices-close" data-i18n="devices.close">Close</button>
       </div>
     </div>
   </div>
