@@ -29,10 +29,11 @@
 - **📝 Secure Notes:**
   - Encrypted scratchpad for recovery codes, private notes, and sensitive keys.
 
-- **🧩 Chromium Browser Extension (Manifest V3):**
+- **🧩 Chromium Browser Extension (Manifest V3, Native Messaging):**
   - **Metadata-only matching:** the extension sees labels/usernames/has-2FA, never the password or TOTP seed.
+  - **No HTTP for secrets:** the extension talks only to a Native Messaging host that bridges to a 0600 unix socket served by the daemon. `/api/extension/*` is gone (410).
   - **One-click fill with a single-use grant:** the password leaves the vault only after a click in the extension popup, bound to the exact origin/tab/frame, with a 45-second grant that can be redeemed once.
-  - **One-time pairing:** the dashboard shows an 8-digit code; the extension exchanges it for a scoped credential. The extension never stores the dashboard token.
+  - **Per-browser pairing:** the dashboard shows an 8-digit code (with step-up); each browser gets its own revocable device credential. After pairing, sessions prove it with HMAC over a one-time nonce — the credential never travels again.
   - **Read/fill only:** editing and deleting stay in the dashboard (with step-up reauthentication).
   - **Privacy Respecting:** zero telemetry, HTTPS-only fill, instant lock, and no page-injected UI or page storage.
 
@@ -77,23 +78,29 @@ Once running, open your browser at **[http://127.0.0.1:17890](http://127.0.0.1:1
 
 ---
 
-## 🧩 Browser Extension Setup
+## 🧩 Browser Extension Setup (macOS + Chrome, first cut)
 
-The extension fills logins and 2FA inside Chrome, Brave, Edge, or other Chromium-based browsers. It is **read/fill only**; editing items stays in the dashboard.
+The extension fills logins and 2FA inside Chrome. It is **read/fill only**; editing items stays in the dashboard. It uses **Native Messaging** — no password, token or item ever travels over HTTP to the extension.
 
-1. Ensure the LocalPass daemon is running on your machine and the vault is unlocked.
-2. In your browser, navigate to `chrome://extensions/`.
-3. Enable **Developer mode** (toggle in the top-right corner).
-4. Click **Load unpacked** and select the [`extension/`](extension/) directory from this repository.
-5. In the LocalPass dashboard, open **Tools → Connect Chrome extension**. The dashboard shows an **8-digit pairing code** valid for 2 minutes.
+1. Build both binaries: `make build` → `dist/localpass` and `dist/localpass-nmh`.
+2. Install the native host manifest (idempotent):
+   ```bash
+   ./dist/localpass install-native-host
+   ```
+   This writes `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.localpass.host.json`, pointing at `localpass-nmh`, with `allowed_origins` fixed to the extension ID.
+3. In Chrome, open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked** and select the [`extension/`](extension/) directory.
+4. Start LocalPass (`./dist/localpass`) or let the native host start it on demand. Unlock the vault in the dashboard.
+5. In the dashboard, open **Tools → Connect Chrome extension**. Copy the **8-digit pairing code** (valid for 2 minutes).
 6. Click the LocalPass extension icon → **Pair extension** → enter the code.
-7. The extension now has its own scoped credential. Click the icon on any HTTPS login page to see matching accounts and fill them.
+7. On any HTTPS login page, click the icon to see matching accounts and fill one.
 
-> **Upgrading from 0.1.x:** the old extension used the master token and `/api/items`; that flow is removed. Reload the unpacked extension (or reinstall it), then pair again with a new code. Old extension versions fail closed and show "update required".
+The extension ID is fixed by the public `key` in [`extension/manifest.json`](extension/manifest.json): **`eciaacfdmnhnhacfloaejhoclgpfnakc`**. The matching private key is **not** in the repository; in this environment it was kept at `~/.localpass/extension-key.pem` (0600). `install-native-host` uses this ID for `allowed_origins`.
 
-The production extension ID is fixed by the `key` in [`extension/manifest.json`](extension/manifest.json). You can pin it on the server with `LOCALPASS_EXTENSION_ID` (ID or `chrome-extension://<id>`), in which case only that exact origin can pair/call the extension API.
+> **Upgrading from 0.1.x/0.2.x:** the old HTTP flow is removed; `/api/extension/*` returns 410. Reload the unpacked extension, run `install-native-host`, and **pair again**. Existing pairings are not migrated.
 
-See [`extension/README.md`](extension/README.md) for the full flow and limitations.
+**Manage devices:** **Tools → Manage paired browsers** lists each paired browser (name, paired date, last use) and lets you revoke one without unpairing the others. Revoking bumps the session generation, killing grants and in-flight unlocks/pairings.
+
+See [`extension/README.md`](extension/README.md) for the full flow, deviations (no extra E2E layer yet, no Touch ID) and troubleshooting. Other browsers and Linux are not supported in this cut.
 
 
 ---
@@ -132,7 +139,9 @@ The encrypted SQLite database is stored locally by default at:
 | :--- | :--- | :--- |
 | `LOCALPASS_ADDR` | Host and port to bind the server. Non-loopback addresses are refused unless explicitly allowed. | `127.0.0.1:17890` |
 | `LOCALPASS_ALLOW_NONLOOPBACK` | Set to `1` to allow a non-loopback `LOCALPASS_ADDR` (not recommended). | unset |
-| `LOCALPASS_EXTENSION_ID` | Pin the extension ID/origin allowed to pair (ID or `chrome-extension://<id>`). | unset (pairing code registers it) |
+| `LOCALPASS_EXTENSION_ID` | Pin the exact extension ID/origin allowed by the native host (ID or `chrome-extension://<id>`). | unset (uses the built-in fixed ID) |
+| `LOCALPASS_SOCKET` | Unix socket used by the Native Messaging host. | `~/.localpass/localpass.sock` |
+| `LOCALPASS_DAEMON` | Binary the NMH starts when the daemon is offline (defaults to `localpass` next to the NMH). | unset |
 | `LOCALPASS_DB` | Custom path to the SQLite vault database | OS default path |
 
 
@@ -144,11 +153,15 @@ The encrypted SQLite database is stored locally by default at:
 - **Symmetric Cipher:** **XChaCha20-Poly1305** authenticated encryption with random 192-bit nonces for every encrypted item.
 - **Localhost Boundary:** The HTTP server binds exclusively to loopback (`127.0.0.1`) and rejects non-loopback `LOCALPASS_ADDR` unless `LOCALPASS_ALLOW_NONLOOPBACK=1`. `Host` and `Origin` are validated exactly.
 - **Session Tokens:** The dashboard token lives only in memory (not `sessionStorage`/`localStorage`). Locking the vault invalidates it and purges keys from memory.
-- **Step-up for writes:** every vault mutation requires a short-lived (5 min) step-up token obtained by re-entering the master password: `POST`/`PUT`/`DELETE /api/items`, Bitwarden import, merge-by-domain, dedup, autostart toggle and pairing-code generation. `POST /api/items` only creates: the server generates the ID and rejects an existing ID (updates go through `PUT`, which is a real `updated_at` compare-and-swap). The extension token is **always rejected** by `/api/items` (read and write).
-- **Extension isolation:** the extension gets only a scoped credential from a one-time pairing code. `match` is metadata-only; the secret leaves the vault only through `POST /api/extension/fill` + a single-use `redeem` grant (45 s, bound to origin/tab/frame/item). There is no `/api/items` access and no master token in the extension.
-- **Dashboard hardening:** strict CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, no inline event handlers, and secrets are never interpolated into `onclick`/attributes.
-- **Auto-lock:** 15 minutes of inactivity; `match`, `status` and badge polling do **not** renew activity. Only unlock, fill and explicit dashboard mutations do. Every lock also clears pending fill grants, consumed-grant replay state and any pairing code.
+- **Step-up for writes:** every vault mutation requires a short-lived (5 min) step-up token obtained by re-entering the master password: `POST`/`PUT`/`DELETE /api/items`, Bitwarden import, merge-by-domain, dedup, autostart toggle and pairing-code generation. `POST /api/items` only creates: the server generates the ID and rejects an existing ID (updates go through `PUT`, which is a real `updated_at` compare-and-swap). `/api/items` requires the dashboard token; the extension has no HTTP credential at all.
+- **Extension isolation (P1, Native Messaging):** the extension never holds a vault token and never calls `/api/items`. It talks to `localpass-nmh`, a thin bridge that pipes length-prefixed JSON between Chrome and `~/.localpass/localpass.sock` (0600 in a 0700 directory). The daemon owns all vault state, lock state and grants. `match` is metadata-only; the secret leaves only through a single-use `fill` grant (45 s, bound to origin/tab/frame/item). `/api/extension/*` responds **410**.
+- **Per-device pairing:** an 8-digit one-time code generated by the dashboard (step-up) creates a device credential. The daemon stores it locally; the extension stores it in `chrome.storage.local`. Every native session gets a one-time nonce and authenticates with HMAC-SHA256, so the credential never travels in clear again. Devices are listed and revoked individually in the dashboard; revocation invalidates open sessions and grants.
+- **Generation guard:** lock and device revocation increment an auth generation. An unlock, pairing or fill grant that loses the race is rejected and cannot resurrect a session, credential or grant.
+- **Dashboard hardening:** strict CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, no inline event handlers, and secrets are never interpolated into `onclick`/attributes. TOTP seeds are not put in `value=` before an explicit reveal.
+- **Auto-lock:** 15 minutes of real inactivity; `match`, `status` and badge polling do **not** renew activity. A process/clock jump over 30 s (macOS sleep) locks immediately. Every lock clears pending fill grants, replay state and any pairing code.
 - **HTTP limits:** request bodies are capped (1 MiB globally, 32 MiB for Bitwarden import), the server sets read-header/read/write/idle timeouts, and unlock/step-up/pairing attempts are reserved under a lock before password derivation so parallel bursts cannot bypass the rate limit. Active fill grants are capped per server.
+
+**P1 deviations:** no additional HPKE/Noise layer between extension and daemon yet (the credential itself is HMAC-only; fill secrets still cross Chrome's native messaging + the local 0600 socket); Touch ID requires a signed/cgo app and is deferred to P1.1 (master-password fallback); other browsers and non-macOS platforms are out of scope for this cut.
 
 
 ---
