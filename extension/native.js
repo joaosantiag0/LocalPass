@@ -200,7 +200,17 @@ async function lpNativeCall(type, data) {
     err.code = "not_paired";
     throw err;
   }
-  return lpNativeRaw(type, data);
+  try {
+    return await lpNativeRaw(type, data);
+  } catch (e) {
+    // Dispositivo revogado no dashboard: apaga a credencial local e força um
+    // novo hello para o popup cair no fluxo de pareamento.
+    if (e.code === "device_revoked" || e.code === "not_paired") {
+      await lpClearDevice();
+      lpNative.ready = null;
+    }
+    throw e;
+  }
 }
 
 async function lpNativePair(code, name) {
