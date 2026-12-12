@@ -10,7 +10,7 @@ document.getElementById("pairBtn").onclick = async () => {
   const msg = document.getElementById("pairMsg");
   msg.textContent = "";
   try {
-    await lpPair(code);
+    await lpNativePair(code);
     document.getElementById("pairCode").value = "";
     msg.textContent = ExtI18n.t("pair.success");
   } catch (e) {
@@ -19,7 +19,7 @@ document.getElementById("pairBtn").onclick = async () => {
 };
 
 document.getElementById("unpairBtn").onclick = async () => {
-  await lpClearToken();
+  await lpNativeUnpair();
   document.getElementById("pairMsg").textContent = ExtI18n.t("options.unpaired");
 };
 

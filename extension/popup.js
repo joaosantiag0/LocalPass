@@ -31,38 +31,33 @@ async function activeTabUrl() {
   return tab?.url || "";
 }
 
+function showOffline(message) {
+  showView("offline");
+  if (message) $("offline-msg").textContent = message;
+}
+
 async function init() {
   await lpMigrateLegacy().catch(() => {});
   showView("offline");
-  try {
-    const pub = await lpFetchStatus();
-    if (!pub.exists) {
-      $("offline-msg").textContent = ExtI18n.t("offline.hint");
-      return;
-    }
-    if (!(await lpHasToken())) {
-      showView("pair");
-      return;
-    }
-    try {
-      const st = await lpExtensionStatus();
-      if (!st.unlocked) {
-        showView("locked");
-        return;
-      }
-    } catch (e) {
-      if (e.status === 401) {
-        await lpClearToken();
-        showView("pair");
-        return;
-      }
-      throw e;
-    }
-    await refreshMain();
-  } catch (e) {
-    showView("offline");
-    if (e?.message) $("offline-msg").textContent = e.message;
+  const res = await send({ type: "status" });
+  if (!res?.ok) {
+    showOffline(res?.error || ExtI18n.t("offline.hint"));
+    return;
   }
+  const st = res.status || {};
+  if (!st.vaultExists) {
+    $("offline-msg").textContent = ExtI18n.t("offline.hint");
+    return;
+  }
+  if (!st.paired) {
+    showView("pair");
+    return;
+  }
+  if (!st.unlocked) {
+    showView("locked");
+    return;
+  }
+  await refreshMain();
 }
 
 async function refreshMain() {
@@ -91,13 +86,16 @@ async function refreshMain() {
 
   const res = await send({ type: "matchForActiveTab" });
   if (!res?.ok) {
-    if (res?.unauthorized) {
-      await lpClearToken();
+    if (res?.notPaired) {
       showView("pair");
       return;
     }
     if (res?.locked) {
       showView("locked");
+      return;
+    }
+    if (res?.offline) {
+      showOffline(res?.error || ExtI18n.t("offline.hint"));
       return;
     }
     $("list-error").textContent = res?.error || ExtI18n.t("main.load_error");
@@ -156,6 +154,15 @@ function closeDetail() {
   $("modal-detail").classList.add("hidden");
 }
 
+function missingLabel(missing) {
+  const labels = { username: "usuário", password: "senha", totp: "2FA" };
+  const lang = ExtI18n.getLang?.() || "en";
+  const en = { username: "username", password: "password", totp: "2FA" };
+  const es = { username: "usuario", password: "contraseña", totp: "2FA" };
+  const dict = lang === "pt" ? labels : lang === "es" ? es : en;
+  return (missing || []).map((k) => dict[k] || k).join(", ");
+}
+
 async function fillCredential(cred) {
   const res = await send({
     type: "fill",
@@ -163,12 +170,25 @@ async function fillCredential(cred) {
     accountIndex: cred.accountIndex,
   });
   if (res?.ok) {
+    if (res.partial) {
+      // Sucesso parcial explícito: nunca fingir que preencheu tudo.
+      alert(ExtI18n.t("fill.partial", missingLabel(res.missing)));
+    }
     window.close();
     return;
   }
+  const code = String(res?.code || "");
   const msg = String(res?.error || "");
-  if (msg.includes("Receiving end does not exist")) {
+  if (code === "content_unreachable") {
     alert(ExtI18n.t("err.reload_page"));
+  } else if (code === "fill_no_fields") {
+    alert(ExtI18n.t("err.no_fields"));
+  } else if (code === "app_offline") {
+    showOffline(msg || ExtI18n.t("offline.hint"));
+  } else if (code === "device_revoked" || code === "not_paired") {
+    showView("pair");
+  } else if (code === "locked") {
+    showView("locked");
   } else {
     alert(msg || ExtI18n.t("err.reload_page"));
   }
@@ -184,7 +204,10 @@ $("pair-form").addEventListener("submit", async (e) => {
     await init();
     return;
   }
-  $("pair-error").textContent = res?.error || ExtI18n.t("pair.error");
+  $("pair-error").textContent =
+    res?.code === "app_offline"
+      ? res?.error || ExtI18n.t("offline.hint")
+      : res?.error || ExtI18n.t("pair.error");
   $("pair-error").classList.remove("hidden");
   $("pair-code").value = "";
 });

@@ -88,19 +88,48 @@
   }
 
   function fillAuthorized(msg) {
-    if (location.protocol !== "https:") return false;
-    if (msg.origin !== location.origin) return false;
-    if (!msg.requestId) return false;
+    const result = { ok: false, filled: {}, missing: [] };
+    if (location.protocol !== "https:") return result;
+    // Só o frame principal: o background envia frameId 0 e a página não pode
+    // mover o preenchimento para um iframe de terceiros.
+    if (window.top !== window) return result;
+    if (msg.origin !== location.origin) return result;
+    if (!msg.requestId) return result;
 
     const pw = findPasswordField();
-    const user = pw ? findUsernameField(pw) : document.querySelector('input[autocomplete="username"], input[type="email"]');
-    setValue(user, msg.username);
-    setValue(pw, msg.password);
+    const user = pw
+      ? findUsernameField(pw)
+      : document.querySelector('input[autocomplete="username"], input[type="email"]');
+
+    if (msg.username) {
+      if (user) {
+        setValue(user, msg.username);
+        result.filled.username = true;
+      } else {
+        result.missing.push("username");
+      }
+    }
+    if (msg.password) {
+      if (pw) {
+        setValue(pw, msg.password);
+        result.filled.password = true;
+      } else {
+        result.missing.push("password");
+      }
+    }
     if (msg.totpCode) {
       const otp = findOTPField(user, pw);
-      if (otp) setValue(otp, msg.totpCode);
+      if (otp) {
+        setValue(otp, msg.totpCode);
+        result.filled.totp = true;
+      } else {
+        result.missing.push("totp");
+      }
     }
-    return Boolean(user && msg.username) || Boolean(pw && msg.password) || Boolean(msg.totpCode);
+    result.ok = Boolean(
+      result.filled.username || result.filled.password || result.filled.totp
+    );
+    return result;
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -108,9 +137,12 @@
     if (!sender || sender.id !== chrome.runtime.id) return;
     if (msg?.type !== "fillCredential") return;
 
-    const ok = fillAuthorized(msg);
+    let result = { ok: false, filled: {}, missing: [] };
     try {
-      sendResponse({ ok });
+      result = fillAuthorized(msg);
+    } catch (_) {}
+    try {
+      sendResponse(result);
     } catch (_) {}
     return true;
   });
