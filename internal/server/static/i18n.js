@@ -193,6 +193,7 @@ const TRANSLATIONS = {
     "toast.copied": "{0} copied!",
     "toast.copy_failed": "Failed to copy",
     "toast.vault_locked": "Vault locked",
+    "toast.vault_lock_unconfirmed": "Could not confirm the lock on the server.",
     "toast.vault_path": "Vault path",
     "toast.totp_code": "2FA Code",
 
@@ -428,6 +429,7 @@ const TRANSLATIONS = {
     "toast.copied": "{0} copiado!",
     "toast.copy_failed": "Falha ao copiar",
     "toast.vault_locked": "Cofre bloqueado",
+    "toast.vault_lock_unconfirmed": "Não foi possível confirmar o bloqueio no servidor.",
     "toast.vault_path": "Caminho do cofre",
     "toast.totp_code": "Código 2FA",
 
@@ -663,6 +665,7 @@ const TRANSLATIONS = {
     "toast.copied": "¡{0} copiado!",
     "toast.copy_failed": "Error al copiar",
     "toast.vault_locked": "Bóveda bloqueada",
+    "toast.vault_lock_unconfirmed": "No se pudo confirmar el bloqueo en el servidor.",
     "toast.vault_path": "Ruta de la bóveda",
     "toast.totp_code": "Código 2FA",
 

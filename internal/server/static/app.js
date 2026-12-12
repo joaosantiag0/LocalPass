@@ -137,6 +137,8 @@ function showConfirm(title, message, okText, isDanger = true) {
 
 function closeConfirm(result = false) {
   $("confirm-modal").classList.add("hidden");
+  // Não deixar o conteúdo (ex.: código de pareamento) residente no DOM oculto.
+  $("confirm-modal-message").textContent = "";
   if (confirmResolver) {
     confirmResolver(result);
     confirmResolver = null;
@@ -260,6 +262,8 @@ function showAuth(create) {
   $("gen-password-display").textContent = "";
   closeStepUp(false);
   if (!$("confirm-modal").classList.contains("hidden")) closeConfirm(false);
+  // Garante que nenhum segredo (ex.: código de pareamento) fique no modal oculto.
+  $("confirm-modal-message").textContent = "";
   resetStepUp();
 
   // Vault antigo pode ter senha curta: o mínimo de 12 vale só na criação.
@@ -386,14 +390,20 @@ $("vault-path-container").addEventListener("click", () => {
 // Lock Button
 $("lock-btn").addEventListener("click", async () => {
   let exists = true;
+  let locked = false;
   try {
     await api("/api/vault/lock", { method: "POST" });
+    locked = true;
   } catch (_) {
     // Mesmo com falha de rede, o dashboard esquece o token local.
   } finally {
     token = "";
     resetStepUp();
-    showToast(I18n.t("toast.vault_locked"), "info");
+    // Só afirma bloqueio quando o servidor confirmou; caso contrário, avisa.
+    showToast(
+      I18n.t(locked ? "toast.vault_locked" : "toast.vault_lock_unconfirmed"),
+      locked ? "info" : "error"
+    );
     try {
       const status = await api("/api/status");
       exists = Boolean(status.exists);
