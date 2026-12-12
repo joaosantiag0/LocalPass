@@ -1,0 +1,221 @@
+package nativehost
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+const (
+	// HostName é o nome registrado pelo Chrome (e usado por
+	// chrome.runtime.connectNative).
+	HostName = "com.localpass.host"
+
+	// DefaultExtensionID é o ID fixo derivado da chave pública em
+	// extension/manifest.json. O manifest do host usa exatamente este ID.
+	DefaultExtensionID = "eciaacfdmnhnhacfloaejhoclgpfnakc"
+
+	// SocketEnv permite trocar o caminho do socket (testes e instalações
+	// alternativas).
+	SocketEnv = "LOCALPASS_SOCKET"
+
+	// NativeHostDirEnv sobrescreve o diretório do manifest (testes).
+	NativeHostDirEnv = "LOCALPASS_NATIVE_HOST_DIR"
+
+	// DaemonPathEnv aponta o binário do daemon que o NMH sobe quando ele não
+	// está rodando.
+	DaemonPathEnv = "LOCALPASS_DAEMON"
+)
+
+// HostManifest é o JSON lido pelo Chrome no diretório NativeMessagingHosts.
+type HostManifest struct {
+	Name           string   `json:"name"`
+	Description    string   `json:"description"`
+	Path           string   `json:"path"`
+	Type           string   `json:"type"`
+	AllowedOrigins []string `json:"allowed_origins"`
+}
+
+// BuildManifest monta o manifest apontando para nmhPath e permitindo apenas a
+// origem exata da extensão.
+func BuildManifest(nmhPath, extensionID string) (HostManifest, error) {
+	nmhPath = strings.TrimSpace(nmhPath)
+	if nmhPath == "" {
+		return HostManifest{}, errors.New("caminho do binário NMH vazio")
+	}
+	if !filepath.IsAbs(nmhPath) {
+		abs, err := filepath.Abs(nmhPath)
+		if err != nil {
+			return HostManifest{}, err
+		}
+		nmhPath = abs
+	}
+	origin := ExtensionOrigin(extensionID)
+	if origin == "" {
+		return HostManifest{}, fmt.Errorf("ID de extensão inválido: %q", extensionID)
+	}
+	return HostManifest{
+		Name:           HostName,
+		Description:    "LocalPass native messaging host",
+		Path:           nmhPath,
+		Type:           "stdio",
+		AllowedOrigins: []string{origin + "/"},
+	}, nil
+}
+
+// MarshalManifest devolve JSON indentado com newline final.
+func MarshalManifest(m HostManifest) ([]byte, error) {
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+// ChromeNativeHostsDir devolve o diretório de manifests do Chrome no macOS.
+// Outros navegadores/SOs ficam para um corte posterior (ver README).
+func ChromeNativeHostsDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv(NativeHostDirEnv)); override != "" {
+		return override, nil
+	}
+	if runtime.GOOS != "darwin" {
+		return "", errors.New("install-native-host neste corte suporta apenas macOS + Chrome")
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(config, "Google", "Chrome", "NativeMessagingHosts"), nil
+}
+
+// ManifestPath é o arquivo final do host.
+func ManifestPath() (string, error) {
+	dir, err := ChromeNativeHostsDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, HostName+".json"), nil
+}
+
+// InstallManifest grava o manifest de forma atômica e idempotente.
+func InstallManifest(manifest HostManifest) (string, error) {
+	path, err := ManifestPath()
+	if err != nil {
+		return "", err
+	}
+	raw, err := MarshalManifest(manifest)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), HostName+".*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// UninstallManifest remove o manifest. Devolve removed=false quando ele não
+// existia (uninstall idempotente).
+func UninstallManifest() (path string, removed bool, err error) {
+	path, err = ManifestPath()
+	if err != nil {
+		return "", false, err
+	}
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return path, false, nil
+		}
+		return path, false, err
+	}
+	return path, true, nil
+}
+
+// DefaultSocketPath devolve $LOCALPASS_SOCKET ou ~/.localpass/localpass.sock.
+func DefaultSocketPath() (string, error) {
+	if override := strings.TrimSpace(os.Getenv(SocketEnv)); override != "" {
+		return override, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".localpass", "localpass.sock"), nil
+}
+
+// EnsurePrivateDir cria o diretório com 0700 (sem afrouxar um existente).
+func EnsurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s não é um diretório", dir)
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		return os.Chmod(dir, 0700)
+	}
+	return nil
+}
+
+// ResolveNMHPath encontra o binário do host: $LOCALPASS_NMH, o diretório do
+// executável atual, ou o PATH.
+func ResolveNMHPath() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("LOCALPASS_NMH")); override != "" {
+		return override, nil
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "localpass-nmh")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	if candidate, err := exec.LookPath("localpass-nmh"); err == nil {
+		return candidate, nil
+	}
+	return "", errors.New("localpass-nmh não encontrado; compile com `make build` ou defina LOCALPASS_NMH")
+}
+
+// ResolveDaemonPath encontra o binário `localpass`: $LOCALPASS_DAEMON, o
+// diretório do NMH, ou o PATH.
+func ResolveDaemonPath(nmhPath string) (string, error) {
+	if override := strings.TrimSpace(os.Getenv(DaemonPathEnv)); override != "" {
+		return override, nil
+	}
+	if nmhPath != "" {
+		candidate := filepath.Join(filepath.Dir(nmhPath), "localpass")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	if candidate, err := exec.LookPath("localpass"); err == nil {
+		return candidate, nil
+	}
+	return "", errors.New("binário localpass não encontrado; defina LOCALPASS_DAEMON")
+}
