@@ -21,11 +21,11 @@ type Export struct {
 }
 
 type Item struct {
-	Type        int     `json:"type"`
-	Name        string  `json:"name"`
-	Notes       *string `json:"notes"`
-	DeletedDate *string `json:"deletedDate"`
-	Login       *Login  `json:"login"`
+	Type        int       `json:"type"`
+	Name        string    `json:"name"`
+	Notes       *string   `json:"notes"`
+	DeletedDate *string   `json:"deletedDate"`
+	Login       *Login    `json:"login"`
 	SecureNote  *struct{} `json:"secureNote"`
 }
 
@@ -51,6 +51,7 @@ type Result struct {
 
 type siteGroup struct {
 	key      string
+	name     string
 	url      string
 	accounts []vault.SiteAccount
 }
@@ -94,10 +95,15 @@ func Parse(data []byte) ([]vault.Item, Result, error) {
 			if len(it.Login.URIs) > 0 {
 				url = strings.TrimSpace(it.Login.URIs[0].URI)
 			}
-			key := domain.Key(url, name)
+			// Login sem domínio não pode ser mesclado por título: dois itens
+			// com o mesmo nome podem ser credenciais diferentes.
+			key := domain.Host(url)
+			if key == "" {
+				key = fmt.Sprintf("_no_url:%s:%d", name, len(groupOrder))
+			}
 			g, ok := groups[key]
 			if !ok {
-				g = &siteGroup{key: key, url: url}
+				g = &siteGroup{key: key, name: name, url: url}
 				groups[key] = g
 				groupOrder = append(groupOrder, key)
 			}
@@ -135,10 +141,13 @@ func Parse(data []byte) ([]vault.Item, Result, error) {
 		g.accounts = deduped
 		res.Accounts -= removed
 		res.Duplicates += removed
-		title := domain.DisplayTitle(key)
+		title := g.name
 		host := domain.Host(g.url)
 		if host != "" {
 			title = host
+		}
+		if title == "" {
+			title = domain.DisplayTitle(key)
 		}
 		out = append(out, vault.Item{
 			Type:  vault.TypeSite,

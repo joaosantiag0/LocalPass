@@ -46,7 +46,7 @@ h2 { font-size: 16px; margin: 0 0 12px; }
   border-color: #3d8bfd;
 }
 
-#unlock-form input, .form-stack input {
+#unlock-form input, #pair-form input, .form-stack input {
   width: 100%;
   padding: 10px;
   border-radius: 8px;
@@ -95,6 +95,7 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .list li.pin-card { border-color: #3d8bfd; }
 .item-title { font-weight: 600; font-size: 14px; }
 .item-meta { font-size: 11px; color: #8b9cb3; margin-top: 2px; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .modal {
   position: fixed;

@@ -34,7 +34,7 @@
           <div class="form-group">
             <label for="master-password" data-i18n="auth.master_password">Master Password</label>
             <div class="input-with-action">
-              <input type="password" id="master-password" autocomplete="current-password" required minlength="8" placeholder="••••••••••••" />
+              <input type="password" id="master-password" autocomplete="current-password" required placeholder="••••••••••••" />
               <button type="button" class="btn-icon toggle-password" data-target="master-password" data-i18n-title="auth.toggle_password_title" title="Show/Hide password">
                 <svg class="icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -50,7 +50,7 @@
           <div id="confirm-group" class="form-group hidden">
             <label for="master-password-confirm" data-i18n="auth.confirm_master_password">Confirm Master Password</label>
             <div class="input-with-action">
-              <input type="password" id="master-password-confirm" autocomplete="new-password" minlength="8" placeholder="••••••••••••" />
+              <input type="password" id="master-password-confirm" autocomplete="new-password" placeholder="••••••••••••" />
               <button type="button" class="btn-icon toggle-password" data-target="master-password-confirm" data-i18n-title="auth.toggle_password_title" title="Show/Hide password">
                 <svg class="icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -188,6 +188,10 @@
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
                 <span data-i18n="tools.extension_connect">Connect Chrome extension</span>
               </button>
+              <button type="button" class="dropdown-item" id="extension-revoke">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8h1a4 4 0 0 1 0 8h-1"></path><path d="M6 8H5a4 4 0 0 0 0 8h1"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg>
+                <span data-i18n="tools.extension_revoke">Revoke extension pairing</span>
+              </button>
               <button type="button" class="dropdown-item" id="autostart-toggle">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
                 <span id="autostart-toggle-label" data-i18n="tools.autostart_enable">Start on system boot</span>
@@ -304,7 +308,7 @@
             </div>
             <h2 data-i18n="detail.empty_title">No item selected</h2>
             <p data-i18n="detail.empty_desc">Select an item from the list or create a new one to view details and protected passwords.</p>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('new-item-btn').click()" data-i18n="detail.create_first">
+            <button type="button" class="btn btn-secondary btn-sm" id="empty-create-btn" data-i18n="detail.create_first">
               + Create first item
             </button>
           </div>
@@ -388,6 +392,25 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="confirm-modal-cancel" data-i18n="confirm.cancel">Cancel</button>
         <button type="button" class="btn btn-danger" id="confirm-modal-ok" data-i18n="confirm.confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP-UP MODAL (reautenticação para escrita) -->
+  <div id="stepup-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 data-i18n="stepup.title">Confirm your master password</h3>
+        <button type="button" class="btn-icon close-modal" id="stepup-cancel-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-message" data-i18n="stepup.desc">Editing or deleting items requires reauthentication. Your step-up session lasts 5 minutes.</p>
+        <input type="password" id="stepup-password" autocomplete="current-password" data-i18n-placeholder="stepup.placeholder" placeholder="Master password" />
+        <p id="stepup-error" class="alert-error hidden"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="stepup-cancel" data-i18n="confirm.cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="stepup-ok" data-i18n="stepup.confirm">Confirm</button>
       </div>
     </div>
   </div>

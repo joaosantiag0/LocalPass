@@ -1,12 +1,23 @@
-// Service worker: preenche páginas (content script), gerencia badge e autenticação.
+// Service worker da extensão: metadados, badge e preenchimento mediado pelo popup.
+// Nenhum segredo é devolvido ao popup ou ao content script antes do gesto do usuário.
 importScripts("api.js");
 
-// Pending logins por aba (para sobreviver a redirecionamentos de login)
-const pendingLogins = new Map();
+// Upgrade 0.1.x: apaga o token principal legado e a base URL livre.
+lpMigrateLegacy().catch(() => {});
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  pendingLogins.delete(tabId);
-});
+function isExtensionPage(sender) {
+  return Boolean(
+    sender &&
+      sender.id === chrome.runtime.id &&
+      typeof sender.url === "string" &&
+      sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`) &&
+      !sender.tab
+  );
+}
+
+function isContentScript(sender) {
+  return Boolean(sender && sender.id === chrome.runtime.id && sender.tab);
+}
 
 async function setBadge(tabId, count) {
   if (!tabId) return;
@@ -31,18 +42,22 @@ async function clearBadge(tabId) {
 }
 
 async function checkAndSetBadgeForUrl(tabId, url) {
-  if (!tabId || !url || !isWebURL(url)) {
+  if (!tabId || !isWebURL(url) || !url.startsWith("https://")) {
     await clearBadge(tabId);
     return 0;
   }
   try {
     const st = await lpFetchStatus();
-    if (!st || !st.unlocked) {
+    if (!st || !st.unlocked || !(await lpHasToken())) {
       await clearBadge(tabId);
       return 0;
     }
-    const q = new URLSearchParams({ url });
-    const creds = await lpApi(`/api/extension/match?${q}`);
+    const origin = originFromURL(url);
+    if (!origin) {
+      await clearBadge(tabId);
+      return 0;
+    }
+    const creds = await lpApi(`/api/extension/match?origin=${encodeURIComponent(origin)}`);
     const count = Array.isArray(creds) ? creds.length : 0;
     await setBadge(tabId, count);
     return count;
@@ -61,113 +76,130 @@ async function updateActiveTabBadge() {
   } catch (_) {}
 }
 
-// Atualiza badge ao alternar de aba
 chrome.tabs.onActivated.addListener(async (activeInfo) => {
   try {
     const tab = await chrome.tabs.get(activeInfo.tabId);
-    if (tab?.url) {
-      await checkAndSetBadgeForUrl(tab.id, tab.url);
-    }
+    if (tab?.url) await checkAndSetBadgeForUrl(tab.id, tab.url);
   } catch (_) {}
 });
 
-// Atualiza badge ao carregar ou alterar URL da aba
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" || changeInfo.url) {
-    if (tab?.url) {
-      checkAndSetBadgeForUrl(tabId, tab.url);
-    }
+    if (tab?.url) checkAndSetBadgeForUrl(tabId, tab.url);
   }
 });
 
-// Atualiza badge quando o cofre for desbloqueado ou bloqueado
+chrome.tabs.onRemoved.addListener((tabId) => clearBadge(tabId));
+
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && ("token" in changes || "baseUrl" in changes)) {
+  if (area === "local" && ("extToken" in changes || "extTokenExpires" in changes)) {
     updateActiveTabBadge();
   }
 });
 
-// Fallback para salvar login via /api/items caso /api/extension/save não esteja disponível no servidor
-async function saveViaItemsApi({ url, domain, username, password, label }) {
-  const host = domain || hostFromURL(url);
-  const account = {
-    label: label || host || username || "Login",
-    username: username || "",
-    password: password || "",
-    totp: "",
-    notes: "",
-  };
+async function activeTabInfo() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !tab.url) return null;
+  const origin = originFromURL(tab.url);
+  if (!origin) return null;
+  return { tabId: tab.id, origin, url: tab.url, frameId: 0 };
+}
 
-  let items = [];
-  try {
-    items = await lpApi("/api/items");
-  } catch (_) {
-    items = [];
-  }
+async function fillActiveTab(itemId, accountIndex) {
+  const info = await activeTabInfo();
+  if (!info) throw new Error("Abra uma página HTTPS para preencher");
+  if (!info.origin.startsWith("https://")) throw new Error("Preenchimento bloqueado em páginas HTTP");
 
-  let existing = null;
-  if (Array.isArray(items)) {
-    for (const sum of items) {
-      if (sum.type !== "site") continue;
-      try {
-        const full = await lpApi(`/api/items/${sum.id}`);
-        const d = full.site?.domain || hostFromURL(full.site?.url || "");
-        if (d === host) {
-          existing = full;
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
-  if (existing && existing.site) {
-    if (!Array.isArray(existing.site.accounts)) {
-      existing.site.accounts = [];
-    }
-    let updated = false;
-    for (let i = 0; i < existing.site.accounts.length; i++) {
-      const acc = existing.site.accounts[i];
-      if ((acc.username || "").toLowerCase() === (username || "").toLowerCase()) {
-        acc.password = password;
-        if (label) acc.label = label;
-        updated = true;
-        break;
-      }
-    }
-    if (!updated) {
-      existing.site.accounts.push(account);
-    }
-    const res = await lpApi(`/api/items/${existing.id}`, {
-      method: "PUT",
-      body: JSON.stringify(existing),
-    });
-    return res?.id || existing.id;
-  }
-
-  const res = await lpApi("/api/items", {
+  // 1) grant de uso único vinculado a origem/aba/frame/item
+  const { grantId } = await lpApi("/api/extension/fill", {
     method: "POST",
     body: JSON.stringify({
-      type: "site",
-      title: host || label || "Site",
-      site: {
-        domain: host,
-        url: isWebURL(url) ? url : "",
-        accounts: [account],
-      },
+      itemId,
+      accountIndex: Number(accountIndex) || 0,
+      origin: info.origin,
+      tabId: info.tabId,
+      frameId: info.frameId,
     }),
   });
-  return res?.id;
+
+  // 2) resgate único: o segredo fica somente neste service worker
+  const secret = await lpApi("/api/extension/fill/redeem", {
+    method: "POST",
+    body: JSON.stringify({
+      grantId,
+      origin: info.origin,
+      tabId: info.tabId,
+      frameId: info.frameId,
+    }),
+  });
+
+  // 3) entrega ao content script da aba, que preenche os campos.
+  // O popup recebe apenas {ok:true}; nunca recebe username/senha/TOTP.
+  const result = await chrome.tabs.sendMessage(
+    info.tabId,
+    {
+      type: "fillCredential",
+      requestId: grantId,
+      origin: info.origin,
+      username: secret.username || "",
+      password: secret.password || "",
+      totpCode: secret.totpCode || "",
+    },
+    { frameId: info.frameId }
+  );
+  if (!result?.ok) {
+    throw new Error("Não foi possível preencher os campos desta página");
+  }
+  return { ok: true };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
+      if (!sender || sender.id !== chrome.runtime.id) {
+        sendResponse({ ok: false, error: "remetente inválido" });
+        return;
+      }
+
+      // Conteúdo da página nunca pede unlock/match/fill; só o popup (página da extensão).
+      if (!isExtensionPage(sender) && !isContentScript(sender)) {
+        sendResponse({ ok: false, error: "remetente inválido" });
+        return;
+      }
+
+      if (isContentScript(sender)) {
+        if (msg.type === "badgeCheck") {
+          const tabId = sender.tab?.id;
+          const url = sender.tab?.url || "";
+          const count = tabId ? await checkAndSetBadgeForUrl(tabId, url) : 0;
+          sendResponse({ ok: true, count });
+          return;
+        }
+        sendResponse({ ok: false, error: "mensagem não permitida para content script" });
+        return;
+      }
+
       if (msg.type === "status") {
         try {
-          const st = await lpFetchStatus();
-          sendResponse({ ok: true, status: st });
+          sendResponse({ ok: true, status: await lpFetchStatus() });
         } catch (e) {
           sendResponse({ ok: false, offline: true, error: e.message || "LocalPass offline" });
+        }
+        return;
+      }
+
+      if (msg.type === "paired") {
+        sendResponse({ ok: true, paired: await lpHasToken() });
+        return;
+      }
+
+      if (msg.type === "pair") {
+        try {
+          const res = await lpPair(msg.code);
+          await updateActiveTabBadge();
+          sendResponse({ ok: true, origin: res.origin });
+        } catch (e) {
+          sendResponse({ ok: false, error: e.message || "pareamento falhou" });
         }
         return;
       }
@@ -176,245 +208,80 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const res = await lpUnlock(msg.password);
           await updateActiveTabBadge();
-          sendResponse({ ok: true, res });
+          // Não devolver o token ao popup; ele já está no storage da extensão.
+          sendResponse({ ok: true, expiresAt: res.expiresAt });
         } catch (e) {
-          sendResponse({ ok: false, error: e.message || "Senha incorreta" });
+          sendResponse({ ok: false, error: e.message || "senha incorreta" });
         }
         return;
       }
 
-      if (msg.type === "badgeCheck") {
-        const tabId = sender?.tab?.id;
-        const url = msg.url || sender?.tab?.url;
-        if (tabId && url) {
-          const count = await checkAndSetBadgeForUrl(tabId, url);
-          sendResponse({ ok: true, count });
-        } else {
-          await updateActiveTabBadge();
-          sendResponse({ ok: true });
+      if (msg.type === "lock") {
+        // Só confirma o bloqueio se o servidor confirmar. Falha silenciosa aqui
+        // fazia o popup afirmar "bloqueado" com o cofre ainda aberto.
+        try {
+          await lpApi("/api/extension/lock", { method: "POST" });
+        } catch (e) {
+          sendResponse({
+            ok: false,
+            error: e.message || "falha ao bloquear no servidor",
+            status: e.status,
+          });
+          return;
         }
+        await updateActiveTabBadge();
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (msg.type === "matchForActiveTab") {
+        const info = await activeTabInfo();
+        if (!info) {
+          sendResponse({ ok: true, creds: [], origin: "" });
+          return;
+        }
+        if (!info.origin.startsWith("https://")) {
+          sendResponse({ ok: true, creds: [], origin: info.origin, httpBlocked: true });
+          return;
+        }
+        try {
+          const creds = await lpApi(
+            `/api/extension/match?origin=${encodeURIComponent(info.origin)}`
+          );
+          const count = Array.isArray(creds) ? creds.length : 0;
+          await setBadge(info.tabId, count);
+          sendResponse({ ok: true, creds: creds || [], origin: info.origin, tabId: info.tabId });
+        } catch (e) {
+          sendResponse({
+            ok: false,
+            locked: e.status === 423,
+            unauthorized: e.status === 401,
+            error: e.message || "falha ao consultar",
+          });
+        }
+        return;
+      }
+
+      if (msg.type === "fill") {
+        try {
+          const result = await fillActiveTab(msg.itemId, msg.accountIndex);
+          sendResponse(result);
+        } catch (e) {
+          sendResponse({ ok: false, error: e.message || "falha ao preencher" });
+        }
+        return;
+      }
+
+      if (msg.type === "openDashboard") {
+        await chrome.tabs.create({ url: "http://127.0.0.1:17890" });
+        sendResponse({ ok: true });
         return;
       }
 
       if (msg.type === "clearBadge") {
-        const tabId = sender?.tab?.id;
-        if (tabId) {
-          await clearBadge(tabId);
-        } else {
-          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-          if (tab?.id) await clearBadge(tab.id);
-        }
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id) await clearBadge(tab.id);
         sendResponse({ ok: true });
-        return;
-      }
-
-      if (msg.type === "match") {
-        let st = null;
-        try {
-          st = await lpFetchStatus();
-        } catch (e) {
-          sendResponse({ ok: false, offline: true, error: "LocalPass offline" });
-          return;
-        }
-
-        if (!st?.unlocked) {
-          sendResponse({ ok: false, locked: true, error: "Cofre bloqueado" });
-          return;
-        }
-
-        const q = new URLSearchParams({ url: msg.url });
-        let creds = [];
-        try {
-          creds = await lpApi(`/api/extension/match?${q}`);
-        } catch (e) {
-          const errMsg = String(e?.message || "");
-          if (errMsg.includes("401") || errMsg.includes("bloqueado") || errMsg.includes("autorizado") || errMsg.includes("conectada")) {
-            sendResponse({ ok: false, locked: true, error: "Cofre bloqueado na extensão" });
-            return;
-          }
-          sendResponse({ ok: false, error: errMsg });
-          return;
-        }
-        const count = Array.isArray(creds) ? creds.length : 0;
-        if (sender?.tab?.id) {
-          await setBadge(sender.tab.id, count);
-        }
-        sendResponse({ ok: true, creds: creds || [], count, unlocked: true });
-        return;
-      }
-
-      if (msg.type === "totp") {
-        const q = new URLSearchParams({
-          itemId: msg.itemId,
-          accountIndex: String(msg.accountIndex ?? 0),
-        });
-        const data = await lpApi(`/api/extension/totp?${q}`);
-        sendResponse({ ok: true, code: data.code });
-        return;
-      }
-
-      if (msg.type === "setPendingLogin") {
-        const tabId = sender?.tab?.id;
-        if (tabId && msg.cred) {
-          pendingLogins.set(tabId, { ...msg.cred, timestamp: Date.now() });
-        }
-        sendResponse({ ok: true });
-        return;
-      }
-
-      if (msg.type === "getPendingLogin") {
-        const tabId = sender?.tab?.id;
-        const pending = tabId ? pendingLogins.get(tabId) : null;
-        if (pending && Date.now() - pending.timestamp < 60000) {
-          sendResponse({ ok: true, pending });
-        } else {
-          if (tabId) pendingLogins.delete(tabId);
-          sendResponse({ ok: true, pending: null });
-        }
-        return;
-      }
-
-      if (msg.type === "clearPendingLogin") {
-        const tabId = sender?.tab?.id;
-        if (tabId) pendingLogins.delete(tabId);
-        sendResponse({ ok: true });
-        return;
-      }
-
-      if (msg.type === "checkCredentialExists") {
-        let st = null;
-        try {
-          st = await lpFetchStatus();
-        } catch (e) {
-          sendResponse({ ok: false, offline: true, error: "LocalPass offline" });
-          return;
-        }
-
-        if (!st?.unlocked) {
-          sendResponse({ ok: true, locked: true });
-          return;
-        }
-
-        const q = new URLSearchParams({ url: msg.url });
-        let creds = [];
-        try {
-          creds = await lpApi(`/api/extension/match?${q}`);
-        } catch (_) {
-          creds = [];
-        }
-
-        const user = (msg.username || "").trim().toLowerCase();
-        const pass = String(msg.password || "");
-
-        let exists = false;
-        let samePassword = false;
-
-        if (Array.isArray(creds)) {
-          for (const c of creds) {
-            const cUser = (c.username || "").trim().toLowerCase();
-            const cPass = String(c.password || "");
-            if (user && cUser === user) {
-              exists = true;
-              if (cPass === pass) {
-                samePassword = true;
-                break;
-              }
-            } else if (!user && !cUser) {
-              if (cPass === pass) {
-                exists = true;
-                samePassword = true;
-                break;
-              }
-            }
-          }
-        }
-
-        sendResponse({
-          ok: true,
-          locked: false,
-          exists,
-          samePassword,
-          credsCount: Array.isArray(creds) ? creds.length : 0,
-        });
-        return;
-      }
-
-      if (msg.type === "openActionPopup") {
-        (async () => {
-          try {
-            if (chrome.action?.openPopup) {
-              await chrome.action.openPopup();
-              sendResponse({ ok: true });
-              return;
-            }
-          } catch (_) {}
-          try {
-            const cfg = await lpGetConfig();
-            const targetBase = cfg.baseUrl || DEFAULT_BASE;
-            const tabs = await chrome.tabs.query({ url: `${targetBase}/*` });
-            if (tabs && tabs.length > 0 && tabs[0]?.id) {
-              await chrome.tabs.update(tabs[0].id, { active: true });
-              if (tabs[0].windowId) {
-                await chrome.windows.update(tabs[0].windowId, { focused: true });
-              }
-            } else {
-              await chrome.tabs.create({ url: targetBase });
-            }
-            sendResponse({ ok: true, tabOpened: true });
-          } catch (err) {
-            sendResponse({ ok: false, error: String(err?.message || err) });
-          }
-        })();
-        return true;
-      }
-
-      if (msg.type === "saveCredential") {
-        let st = null;
-        try {
-          st = await lpFetchStatus();
-        } catch (e) {
-          sendResponse({ ok: false, offline: true, error: "LocalPass offline" });
-          return;
-        }
-
-        if (!st?.unlocked) {
-          sendResponse({ ok: false, locked: true, error: "Cofre bloqueado" });
-          return;
-        }
-
-        let itemId = null;
-        try {
-          const data = await lpApi("/api/extension/save", {
-            method: "POST",
-            body: JSON.stringify({
-              url: msg.url,
-              domain: msg.domain,
-              username: msg.username,
-              password: msg.password,
-              label: msg.label,
-            }),
-          });
-          itemId = data.itemId;
-        } catch (err) {
-          // Se o servidor retornar 404 (ex: processo antigo sem /api/extension/save), faz fallback transparente para /api/items
-          if (String(err?.message || "").includes("404")) {
-            itemId = await saveViaItemsApi({
-              url: msg.url,
-              domain: msg.domain,
-              username: msg.username,
-              password: msg.password,
-              label: msg.label,
-            });
-          } else {
-            throw err;
-          }
-        }
-
-        if (sender?.tab?.id) {
-          pendingLogins.delete(sender.tab.id);
-          await checkAndSetBadgeForUrl(sender.tab.id, msg.url);
-        }
-        sendResponse({ ok: true, itemId });
         return;
       }
 

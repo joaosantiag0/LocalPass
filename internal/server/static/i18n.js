@@ -45,6 +45,7 @@ const TRANSLATIONS = {
     "tools.merge_domain": "Merge by Domain",
     "tools.dedup_sites": "Remove duplicate logins",
     "tools.extension_connect": "Connect Chrome extension",
+    "tools.extension_revoke": "Revoke extension pairing",
     "tools.autostart_enable": "Start on system boot",
     "tools.autostart_disable": "Disable start on system boot",
 
@@ -126,6 +127,14 @@ const TRANSLATIONS = {
     "edit.created_success": "Item created successfully",
     "edit.saved_success": "Changes saved",
     "edit.save_error": "Error saving: ",
+    "edit.conflict": "This item changed in another window. Reloaded it; review before saving again.",
+    "edit.conflict_title": "Item changed elsewhere",
+    "edit.conflict_keep": "Your draft is still in the form. Reload the latest version and discard it?",
+    "edit.reload": "Reload",
+    "edit.conflict_kept": "Draft kept. Review the changes and save again.",
+    "edit.domain_change_title": "Change domain?",
+    "edit.domain_change_desc": "This item will be repointed from {0} to {1}. Autofill will only use it on the new host afterwards.",
+    "edit.domain_change_confirm": "Change domain",
 
     // Delete Modal
     "delete.title": "Delete Item",
@@ -155,6 +164,14 @@ const TRANSLATIONS = {
     "confirm.discard_title": "Discard changes?",
     "confirm.discard_message": "There are unsaved changes. Do you want to exit edit mode?",
 
+    // Step-up
+    "stepup.title": "Confirm your master password",
+    "stepup.desc": "Editing or deleting items requires reauthentication. The step-up session lasts 5 minutes.",
+    "stepup.placeholder": "Master password",
+    "stepup.confirm": "Confirm",
+    "stepup.required": "Enter your master password.",
+    "stepup.failed": "Reauthentication failed.",
+
     // Password Strength
     "strength.empty": "Empty",
     "strength.weak": "Weak",
@@ -176,13 +193,18 @@ const TRANSLATIONS = {
     "toast.copied": "{0} copied!",
     "toast.copy_failed": "Failed to copy",
     "toast.vault_locked": "Vault locked",
+    "toast.vault_lock_unconfirmed": "Could not confirm the lock on the server.",
     "toast.vault_path": "Vault path",
     "toast.totp_code": "2FA Code",
 
     // Extension Connect
     "ext.token_label": "Extension token",
     "ext.modal_title": "Chrome Extension",
-    "ext.modal_desc": "Token copied. In Chrome: click LocalPass icon → Configure token → paste and save. Then use «Fill this page» on login.",
+    "ext.pair_desc": "Pairing code: {0}\n\nIn Chrome: open LocalPass → Pair extension → enter this code. It expires in 2 minutes and can be used once. The extension never receives your master token; editing stays in the dashboard.",
+    "ext.revoke_title": "Revoke extension pairing",
+    "ext.revoke_desc": "This removes the scoped extension credential from the server. The extension will need a new pairing code.",
+    "ext.revoke_confirm": "Revoke",
+    "ext.revoke_success": "Extension pairing revoked.",
 
     // Autostart
     "autostart.confirm_enable_title": "Start on system boot",
@@ -201,6 +223,7 @@ const TRANSLATIONS = {
     "import.duplicates_removed": " {0} duplicates removed.",
     "import.success": "Import completed: {0} sites, {1} accounts, and {2} notes.{3}",
     "import.error": "Import error: ",
+    "import.partial": "{0} item(s) were rejected (invalid domain/URL or 2FA) and were not imported.",
     "merge.confirm_title": "Merge Items by Domain",
     "merge.confirm_desc": "This action will consolidate all individual Password and 2FA items that share the same URL into 'Site' items. Do you want to continue?",
     "merge.btn": "Consolidate",
@@ -258,6 +281,7 @@ const TRANSLATIONS = {
     "tools.merge_domain": "Unir por Domínio",
     "tools.dedup_sites": "Remover logins duplicados",
     "tools.extension_connect": "Conectar extensão Chrome",
+    "tools.extension_revoke": "Revogar pareamento da extensão",
     "tools.autostart_enable": "Iniciar com o sistema",
     "tools.autostart_disable": "Desativar início com o sistema",
 
@@ -339,6 +363,14 @@ const TRANSLATIONS = {
     "edit.created_success": "Item criado com sucesso",
     "edit.saved_success": "Alterações salvas",
     "edit.save_error": "Erro ao salvar: ",
+    "edit.conflict": "Este item foi alterado em outra janela. Recarregamos; revise antes de salvar de novo.",
+    "edit.conflict_title": "Item alterado em outra janela",
+    "edit.conflict_keep": "Seu rascunho continua no formulário. Recarregar a versão mais recente e descartá-lo?",
+    "edit.reload": "Recarregar",
+    "edit.conflict_kept": "Rascunho mantido. Revise as alterações e salve de novo.",
+    "edit.domain_change_title": "Mudar o domínio?",
+    "edit.domain_change_desc": "Este item será reapontado de {0} para {1}. O preenchimento automático só o usará no novo host depois disso.",
+    "edit.domain_change_confirm": "Mudar domínio",
 
     // Delete Modal
     "delete.title": "Excluir Item",
@@ -368,6 +400,14 @@ const TRANSLATIONS = {
     "confirm.discard_title": "Descartar alterações?",
     "confirm.discard_message": "Existem alterações não salvas. Deseja sair do modo de edição?",
 
+    // Step-up
+    "stepup.title": "Confirme sua senha mestra",
+    "stepup.desc": "Editar ou excluir itens exige reautenticação. A sessão de step-up dura 5 minutos.",
+    "stepup.placeholder": "Senha mestra",
+    "stepup.confirm": "Confirmar",
+    "stepup.required": "Digite sua senha mestra.",
+    "stepup.failed": "Falha na reautenticação.",
+
     // Password Strength
     "strength.empty": "Vazia",
     "strength.weak": "Fraca",
@@ -389,13 +429,18 @@ const TRANSLATIONS = {
     "toast.copied": "{0} copiado!",
     "toast.copy_failed": "Falha ao copiar",
     "toast.vault_locked": "Cofre bloqueado",
+    "toast.vault_lock_unconfirmed": "Não foi possível confirmar o bloqueio no servidor.",
     "toast.vault_path": "Caminho do cofre",
     "toast.totp_code": "Código 2FA",
 
     // Extension Connect
     "ext.token_label": "Token da extensão",
     "ext.modal_title": "Extensão Chrome",
-    "ext.modal_desc": "Token copiado. No Chrome: ícone LocalPass → Configurar token → cole e salve. Depois use «Preencher esta página» no login.",
+    "ext.pair_desc": "Código de pareamento: {0}\n\nNo Chrome: abra o LocalPass → Parear extensão → digite este código. Ele expira em 2 minutos e só pode ser usado uma vez. A extensão nunca recebe o token principal; edição fica no dashboard.",
+    "ext.revoke_title": "Revogar pareamento da extensão",
+    "ext.revoke_desc": "Isso remove a credencial escopada da extensão no servidor. Será necessário um novo código de pareamento.",
+    "ext.revoke_confirm": "Revogar",
+    "ext.revoke_success": "Pareamento da extensão revogado.",
 
     // Autostart
     "autostart.confirm_enable_title": "Iniciar com o sistema",
@@ -414,6 +459,7 @@ const TRANSLATIONS = {
     "import.duplicates_removed": " {0} duplicados removidos.",
     "import.success": "Importação concluída: {0} sites, {1} contas e {2} notas.{3}",
     "import.error": "Erro na importação: ",
+    "import.partial": "{0} item(ns) foram rejeitados (domínio/URL ou 2FA inválidos) e não foram importados.",
     "merge.confirm_title": "Unir Itens por Domínio",
     "merge.confirm_desc": "Esta ação consolidará todos os itens soltos de Senha e 2FA que possuem a mesma URL em itens do tipo 'Site'. Deseja continuar?",
     "merge.btn": "Consolidar",
@@ -471,6 +517,7 @@ const TRANSLATIONS = {
     "tools.merge_domain": "Unir por Dominio",
     "tools.dedup_sites": "Eliminar inicios de sesión duplicados",
     "tools.extension_connect": "Conectar extensión de Chrome",
+    "tools.extension_revoke": "Revocar emparejamiento de la extensión",
     "tools.autostart_enable": "Iniciar con el sistema",
     "tools.autostart_disable": "Desactivar inicio con el sistema",
 
@@ -552,6 +599,14 @@ const TRANSLATIONS = {
     "edit.created_success": "Elemento creado con éxito",
     "edit.saved_success": "Cambios guardados",
     "edit.save_error": "Error al guardar: ",
+    "edit.conflict": "Este elemento cambió en otra ventana. Lo recargamos; revísalo antes de guardar de nuevo.",
+    "edit.conflict_title": "Elemento cambiado en otra ventana",
+    "edit.conflict_keep": "Tu borrador sigue en el formulario. ¿Recargar la versión más reciente y descartarlo?",
+    "edit.reload": "Recargar",
+    "edit.conflict_kept": "Borrador conservado. Revisa los cambios y guarda de nuevo.",
+    "edit.domain_change_title": "¿Cambiar el dominio?",
+    "edit.domain_change_desc": "Este elemento se reasignará de {0} a {1}. El autocompletado solo lo usará en el nuevo host a partir de ahora.",
+    "edit.domain_change_confirm": "Cambiar dominio",
 
     // Delete Modal
     "delete.title": "Eliminar Elemento",
@@ -581,6 +636,14 @@ const TRANSLATIONS = {
     "confirm.discard_title": "¿Descartar cambios?",
     "confirm.discard_message": "Hay cambios no guardados. ¿Desea salir del modo de edición?",
 
+    // Step-up
+    "stepup.title": "Confirme su contraseña maestra",
+    "stepup.desc": "Editar o eliminar elementos requiere reautenticación. La sesión de step-up dura 5 minutos.",
+    "stepup.placeholder": "Contraseña maestra",
+    "stepup.confirm": "Confirmar",
+    "stepup.required": "Ingrese su contraseña maestra.",
+    "stepup.failed": "Falló la reautenticación.",
+
     // Password Strength
     "strength.empty": "Vacía",
     "strength.weak": "Débil",
@@ -602,13 +665,18 @@ const TRANSLATIONS = {
     "toast.copied": "¡{0} copiado!",
     "toast.copy_failed": "Error al copiar",
     "toast.vault_locked": "Bóveda bloqueada",
+    "toast.vault_lock_unconfirmed": "No se pudo confirmar el bloqueo en el servidor.",
     "toast.vault_path": "Ruta de la bóveda",
     "toast.totp_code": "Código 2FA",
 
     // Extension Connect
     "ext.token_label": "Token de la extensión",
     "ext.modal_title": "Extensión de Chrome",
-    "ext.modal_desc": "Token copiado. En Chrome: clic en el icono de LocalPass → Configurar token → pegar y guardar. Luego use «Rellenar esta página» en el inicio de sesión.",
+    "ext.pair_desc": "Código de emparejamiento: {0}\n\nEn Chrome: abra LocalPass → Emparejar extensión → ingrese este código. Expira en 2 minutos y solo se puede usar una vez. La extensión nunca recibe el token principal; la edición queda en el dashboard.",
+    "ext.revoke_title": "Revocar emparejamiento de la extensión",
+    "ext.revoke_desc": "Esto elimina la credencial con alcance de la extensión en el servidor. Se necesitará un nuevo código de emparejamiento.",
+    "ext.revoke_confirm": "Revocar",
+    "ext.revoke_success": "Emparejamiento de la extensión revocado.",
 
     // Autostart
     "autostart.confirm_enable_title": "Iniciar con el sistema",
@@ -627,6 +695,7 @@ const TRANSLATIONS = {
     "import.duplicates_removed": " {0} duplicados eliminados.",
     "import.success": "Importación completada: {0} sitios, {1} cuentas y {2} notas.{3}",
     "import.error": "Error en la importación: ",
+    "import.partial": "{0} elemento(s) fueron rechazados (dominio/URL o 2FA inválidos) y no se importaron.",
     "merge.confirm_title": "Unir elementos por dominio",
     "merge.confirm_desc": "Esta acción consolidará todos los elementos individuales de Contraseña y 2FA que comparten la misma URL en elementos de tipo 'Sitio'. ¿Desea continuar?",
     "merge.btn": "Consolidar",

@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "LocalPass",
-  "version": "0.1.3",
-  "description": "Preenche login e 2FA a partir do LocalPass local",
-  "permissions": ["storage", "activeTab", "scripting", "tabs"],
+  "version": "0.2.0",
+  "description": "Fill logins and 2FA from the local LocalPass vault (metadata-only, per-fill grant).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAslyz4IWEAFEepBmq0TBmIlvJKpwOxCrgbu7zdcyE7ny9conqBSXBzipjS56UfhY1Ze8aMKqTWacKkpCvX29kBZQM0DTOa27j05ngzyui4GfLLmGO2708Rhy5Jk5KkdjGjfHBkXPC0HfDqZYNGwLs3MaevOYG/Lo+BFIfrFD6x5B5BnkOVKRtJvuniv5nw3zpnhlhdYW7+2uIiw52hFh9iH+/LkieubQFejBc/iBMUiUDxt1udyjXTgXZtPJ8nPggNSDxr46Mv/9Gk6OZxC8PabLiq3ThB/N1FlmkUV2OjpxpKMqMk5EhShhhdFkxxrRUvxV/f5qSwFWmyzcZ8vdnHwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "activeTab", "tabs"],
   "host_permissions": [
     "http://127.0.0.1:17890/*",
-    "http://localhost:17890/*",
-    "<all_urls>"
+    "http://localhost:17890/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -18,8 +19,8 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["i18n.js", "content.js"],
+      "matches": ["https://*/*"],
+      "js": ["content.js"],
       "run_at": "document_idle",
       "all_frames": true
     }

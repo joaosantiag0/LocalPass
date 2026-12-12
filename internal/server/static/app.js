@@ -4,7 +4,9 @@
  */
 
 const API = "";
-let token = sessionStorage.getItem("localpass_token") || "";
+let token = "";
+let stepUpToken = "";
+let stepUpExpires = 0;
 let items = [];
 let selectedId = null;
 let currentFilter = "all";
@@ -19,12 +21,54 @@ const $ = (id) => document.getElementById(id);
 // API CLIENT
 // ========================================================
 async function api(path, opts = {}) {
-  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  const method = (opts.method || "GET").toUpperCase();
+  const isMutation = method !== "GET" && method !== "HEAD";
+  const headers = {
+    "Content-Type": "application/json",
+    "X-LocalPass-Client": "dashboard",
+    ...(opts.headers || {}),
+  };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(API + path, { ...opts, headers });
+  // Qualquer mutação envia o step-up; rotas que não exigem simplesmente o
+  // ignoram. Se o servidor exigir e o token estiver vencido, pede a senha e
+  // tenta de novo uma vez.
+  if (isMutation && stepUpToken && stepUpExpires > Date.now()) {
+    headers["X-LocalPass-Step-Up"] = stepUpToken;
+  }
+  const res = await fetch(API + path, { ...opts, headers, cache: "no-store" });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) {
+    const isAuthCall =
+      path === "/api/vault/unlock" || path === "/api/vault/create" || path === "/api/vault/stepup";
+    if (res.status === 401 && token && !isAuthCall) {
+      token = "";
+      resetStepUp();
+      showAuth(false);
+    }
+    const err = new Error(data.error || res.statusText);
+    err.status = res.status;
+    if (
+      res.status === 403 &&
+      isMutation &&
+      token &&
+      path !== "/api/vault/stepup" &&
+      !opts._stepUpRetry &&
+      /step-up/i.test(err.message)
+    ) {
+      resetStepUp();
+      const ok = await ensureStepUp();
+      if (ok) {
+        return api(path, { ...opts, _stepUpRetry: true });
+      }
+    }
+    throw err;
+  }
   return data;
+}
+
+function resetStepUp() {
+  stepUpToken = "";
+  stepUpExpires = 0;
 }
 
 // ========================================================
@@ -93,6 +137,8 @@ function showConfirm(title, message, okText, isDanger = true) {
 
 function closeConfirm(result = false) {
   $("confirm-modal").classList.add("hidden");
+  // Não deixar o conteúdo (ex.: código de pareamento) residente no DOM oculto.
+  $("confirm-modal-message").textContent = "";
   if (confirmResolver) {
     confirmResolver(result);
     confirmResolver = null;
@@ -104,6 +150,92 @@ $("confirm-modal-cancel").addEventListener("click", () => closeConfirm(false));
 $("confirm-modal-cancel-icon").addEventListener("click", () => closeConfirm(false));
 
 // ========================================================
+// STEP-UP (reautenticação para PUT/DELETE)
+// ========================================================
+let stepUpResolver = null;
+
+// Fecha o modal de step-up e resolve a promise pendente. Usado também pelo
+// lock/showAuth para não deixar o modal (nem a senha digitada) no DOM oculto.
+function closeStepUp(result = false) {
+  const modal = $("stepup-modal");
+  const input = $("stepup-password");
+  const errorEl = $("stepup-error");
+  if (modal) modal.classList.add("hidden");
+  if (input) {
+    input.value = "";
+    input.type = "password";
+    input.onkeydown = null;
+  }
+  if (errorEl) errorEl.classList.add("hidden");
+  if ($("stepup-ok")) {
+    $("stepup-ok").disabled = false;
+    $("stepup-ok").onclick = null;
+  }
+  if ($("stepup-cancel")) $("stepup-cancel").onclick = null;
+  if ($("stepup-cancel-icon")) $("stepup-cancel-icon").onclick = null;
+  if (stepUpResolver) {
+    const resolve = stepUpResolver;
+    stepUpResolver = null;
+    resolve(result);
+  }
+}
+
+function requestStepUp() {
+  return new Promise((resolve) => {
+    closeStepUp(false);
+    stepUpResolver = resolve;
+    const modal = $("stepup-modal");
+    const input = $("stepup-password");
+    const errorEl = $("stepup-error");
+    input.value = "";
+    errorEl.classList.add("hidden");
+    modal.classList.remove("hidden");
+    setTimeout(() => input.focus(), 50);
+
+    const submit = async () => {
+      const pw = input.value;
+      if (!pw) {
+        errorEl.textContent = I18n.t("stepup.required");
+        errorEl.classList.remove("hidden");
+        return;
+      }
+      $("stepup-ok").disabled = true;
+      try {
+        const res = await api("/api/vault/stepup", {
+          method: "POST",
+          body: JSON.stringify({ password: pw }),
+        });
+        stepUpToken = res.stepUpToken;
+        stepUpExpires = Date.parse(res.expiresAt) || (Date.now() + 5 * 60 * 1000);
+        closeStepUp(true);
+      } catch (err) {
+        errorEl.textContent = err.message || I18n.t("stepup.failed");
+        errorEl.classList.remove("hidden");
+        input.value = "";
+        input.focus();
+      } finally {
+        $("stepup-ok").disabled = false;
+      }
+    };
+
+    $("stepup-ok").onclick = submit;
+    $("stepup-cancel").onclick = () => closeStepUp(false);
+    $("stepup-cancel-icon").onclick = () => closeStepUp(false);
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    };
+  });
+}
+
+async function ensureStepUp() {
+  if (stepUpToken && stepUpExpires > Date.now()) return true;
+  return requestStepUp();
+}
+
+// ========================================================
 // AUTHENTICATION & INITIALIZATION
 // ========================================================
 let isCreateMode = false;
@@ -112,6 +244,31 @@ function showAuth(create) {
   isCreateMode = create;
   $("auth-screen").classList.remove("hidden");
   $("main-screen").classList.add("hidden");
+
+  // Não deixar segredo/edit form/lista residentes no DOM após lock/auto-lock.
+  clearInterval(totpInterval);
+  totpInterval = null;
+  editingItem = null;
+  editMode = false;
+  selectedId = null;
+  items = [];
+  $("detail").innerHTML = "";
+  $("item-list").innerHTML = "";
+  $("list-empty").classList.add("hidden");
+  if (searchInput) searchInput.value = "";
+  if (clearSearchBtn) clearSearchBtn.classList.add("hidden");
+  closeAllDropdowns();
+  closeGeneratorModal();
+  $("gen-password-display").textContent = "";
+  closeStepUp(false);
+  if (!$("confirm-modal").classList.contains("hidden")) closeConfirm(false);
+  // Garante que nenhum segredo (ex.: código de pareamento) fique no modal oculto.
+  $("confirm-modal-message").textContent = "";
+  resetStepUp();
+
+  // Vault antigo pode ter senha curta: o mínimo de 12 vale só na criação.
+  $("master-password").minLength = create ? 12 : 0;
+  $("master-password-confirm").minLength = create ? 12 : 0;
 
   $("auth-hint").textContent = create
     ? I18n.t("auth.subtitle_create")
@@ -135,23 +292,35 @@ function showMain() {
 async function init() {
   try {
     const status = await api("/api/status");
-    $("vault-path").textContent = status.path || I18n.t("auth.local_path_fallback");
-    $("path-label").textContent = status.path;
+    setVaultPath(status.path || "");
 
     if (status.unlocked && token) {
       showMain();
+      await loadVaultPath();
       await refreshList();
       return;
     }
 
     token = "";
-    sessionStorage.removeItem("localpass_token");
+    resetStepUp();
     showAuth(!status.exists);
   } catch (err) {
     $("auth-screen").classList.remove("hidden");
     $("auth-error").textContent = err.message;
     $("auth-error").classList.remove("hidden");
   }
+}
+
+function setVaultPath(path) {
+  $("vault-path").textContent = path || I18n.t("auth.local_path_fallback");
+  $("path-label").textContent = path || "";
+}
+
+async function loadVaultPath() {
+  try {
+    const status = await api("/api/status");
+    setVaultPath(status.path || "");
+  } catch (_) {}
 }
 
 // Caps Lock Warning
@@ -196,11 +365,12 @@ $("auth-form").addEventListener("submit", async (e) => {
     const path = isCreateMode ? "/api/vault/create" : "/api/vault/unlock";
     const res = await api(path, { method: "POST", body: JSON.stringify({ password: pw }) });
     token = res.token;
-    sessionStorage.setItem("localpass_token", token);
+    resetStepUp();
     $("master-password").value = "";
     $("master-password-confirm").value = "";
     showMain();
     showToast(I18n.t("auth.unlocked_success"), "success");
+    await loadVaultPath();
     await refreshList();
   } catch (err) {
     $("auth-error").textContent = err.message;
@@ -219,14 +389,30 @@ $("vault-path-container").addEventListener("click", () => {
 
 // Lock Button
 $("lock-btn").addEventListener("click", async () => {
+  let exists = true;
+  let locked = false;
   try {
     await api("/api/vault/lock", { method: "POST" });
-  } catch (_) {}
-  token = "";
-  sessionStorage.removeItem("localpass_token");
-  showToast(I18n.t("toast.vault_locked"), "info");
-  const status = await api("/api/status");
-  showAuth(!status.exists);
+    locked = true;
+  } catch (_) {
+    // Mesmo com falha de rede, o dashboard esquece o token local.
+  } finally {
+    token = "";
+    resetStepUp();
+    // Só afirma bloqueio quando o servidor confirmou; caso contrário, avisa.
+    showToast(
+      I18n.t(locked ? "toast.vault_locked" : "toast.vault_lock_unconfirmed"),
+      locked ? "info" : "error"
+    );
+    try {
+      const status = await api("/api/status");
+      exists = Boolean(status.exists);
+      setVaultPath("");
+    } catch (_) {
+      // Se o status falhar, ainda assim limpa a tela e mostra o unlock.
+    }
+    showAuth(!exists);
+  }
 });
 
 // ========================================================
@@ -320,9 +506,9 @@ async function refreshList() {
       renderEmptyDetail();
     }
   } catch (err) {
-    if (err.message.includes("não autorizado") || err.message.includes("unauthorized")) {
+    if (err.status === 401 || err.message.includes("não autorizado") || err.message.includes("unauthorized")) {
       token = "";
-      sessionStorage.removeItem("localpass_token");
+      resetStepUp();
       init();
     }
   }
@@ -411,11 +597,13 @@ function renderEmptyDetail() {
       </div>
       <h2>${escapeHtml(I18n.t("detail.empty_title"))}</h2>
       <p>${escapeHtml(I18n.t("detail.empty_desc"))}</p>
-      <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('new-item-btn').click()">
+      <button type="button" class="btn btn-secondary btn-sm" id="empty-create-btn">
         ${escapeHtml(I18n.t("detail.create_first"))}
       </button>
     </div>
   `;
+  const btn = $("empty-create-btn");
+  if (btn) btn.addEventListener("click", () => $("new-item-btn").click());
 }
 
 // ========================================================
@@ -455,7 +643,7 @@ function renderViewDetail(item) {
             <a href="${escapeAttr(formatUrl(p.url))}" target="_blank" rel="noopener noreferrer" class="btn-icon" title="${escapeAttr(I18n.t("field.open_link"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
             </a>
-            <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(p.url)}', '${escapeJs(I18n.t("field.url"))}')" title="${escapeAttr(I18n.t("field.copy_url"))}">
+            <button type="button" class="btn-icon" data-copy-field="url" data-copy-label="${escapeAttr(I18n.t("field.url"))}" title="${escapeAttr(I18n.t("field.copy_url"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
           </div>
@@ -466,7 +654,7 @@ function renderViewDetail(item) {
           <span class="field-value">${escapeHtml(p.username || "—")}</span>
           ${p.username ? `
           <div class="field-actions">
-            <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(p.username)}', '${escapeJs(I18n.t("field.username"))}')" title="${escapeAttr(I18n.t("field.copy_username"))}">
+            <button type="button" class="btn-icon" data-copy-field="username" data-copy-label="${escapeAttr(I18n.t("field.username"))}" title="${escapeAttr(I18n.t("field.copy_username"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
           </div>` : ""}
@@ -479,7 +667,7 @@ function renderViewDetail(item) {
             <button type="button" class="btn-icon" id="toggle-view-password" title="${escapeAttr(I18n.t("field.show_hide"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
             </button>
-            <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(p.password)}', '${escapeJs(I18n.t("field.password"))}')" title="${escapeAttr(I18n.t("field.copy_password"))}">
+            <button type="button" class="btn-icon" data-copy-field="password" data-copy-label="${escapeAttr(I18n.t("field.password"))}" title="${escapeAttr(I18n.t("field.copy_password"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
           </div>
@@ -489,7 +677,7 @@ function renderViewDetail(item) {
         <div class="credential-field" style="flex-direction: column; align-items: flex-start; gap: 0.5rem;">
           <div style="display:flex; justify-content:space-between; width: 100%;">
             <span class="field-label">${escapeHtml(I18n.t("field.notes"))}</span>
-            <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(p.notes)}', '${escapeJs(I18n.t("field.notes"))}')" title="${escapeAttr(I18n.t("field.copy_notes"))}">
+            <button type="button" class="btn-icon" data-copy-field="notes" data-copy-label="${escapeAttr(I18n.t("field.notes"))}" title="${escapeAttr(I18n.t("field.copy_notes"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
           </div>
@@ -516,7 +704,7 @@ function renderViewDetail(item) {
             <a href="${escapeAttr(formatUrl(s.url))}" target="_blank" rel="noopener noreferrer" class="btn-icon" title="${escapeAttr(I18n.t("field.open_link"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
             </a>
-            <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(s.url)}', '${escapeJs(I18n.t("field.url"))}')" title="${escapeAttr(I18n.t("field.copy_url"))}">
+            <button type="button" class="btn-icon" data-copy-field="site-url" data-copy-label="${escapeAttr(I18n.t("field.url"))}" title="${escapeAttr(I18n.t("field.copy_url"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
           </div>
@@ -538,7 +726,7 @@ function renderViewDetail(item) {
             <span class="field-value">${escapeHtml(acc.username || "—")}</span>
             ${acc.username ? `
             <div class="field-actions">
-              <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(acc.username)}', '${escapeJs(I18n.t("field.username"))}')" title="${escapeAttr(I18n.t("field.copy_username"))}">
+              <button type="button" class="btn-icon" data-copy-field="acc-username" data-acc-index="${i}" data-copy-label="${escapeAttr(I18n.t("field.username"))}" title="${escapeAttr(I18n.t("field.copy_username"))}">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
               </button>
             </div>` : ""}
@@ -551,7 +739,7 @@ function renderViewDetail(item) {
               <button type="button" class="btn-icon toggle-acc-pw" data-index="${i}" title="${escapeAttr(I18n.t("field.show_hide"))}">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
-              <button type="button" class="btn-icon" onclick="copyToClipboard('${escapeJs(acc.password)}', '${escapeJs(I18n.t("field.password"))}')" title="${escapeAttr(I18n.t("field.copy_password"))}">
+              <button type="button" class="btn-icon" data-copy-field="acc-password" data-acc-index="${i}" data-copy-label="${escapeAttr(I18n.t("field.password"))}" title="${escapeAttr(I18n.t("field.copy_password"))}">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
               </button>
             </div>
@@ -589,7 +777,7 @@ function renderViewDetail(item) {
       <div class="credential-card">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
           <span class="field-label">${escapeHtml(I18n.t("detail.content"))}</span>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="copyToClipboard('${escapeJs(n.body)}', '${escapeJs(I18n.t("type.note"))}')">
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-field="note-body" data-copy-label="${escapeAttr(I18n.t("type.note"))}">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span>${escapeHtml(I18n.t("field.copy"))}</span>
           </button>
@@ -650,6 +838,25 @@ function renderViewDetail(item) {
 }
 
 function bindViewDetail(item) {
+  // Copy buttons: os segredos ficam na closure JS, nunca em atributos do DOM.
+  document.querySelectorAll("[data-copy-field]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const field = btn.getAttribute("data-copy-field");
+      const label = btn.getAttribute("data-copy-label") || I18n.t("detail.title");
+      const idx = parseInt(btn.getAttribute("data-acc-index") || "-1", 10);
+      let value = "";
+      if (field === "url") value = item.password?.url || "";
+      else if (field === "username") value = item.password?.username || "";
+      else if (field === "password") value = item.password?.password || "";
+      else if (field === "notes") value = item.password?.notes || "";
+      else if (field === "site-url") value = item.site?.url || "";
+      else if (field === "note-body") value = item.note?.body || "";
+      else if (field === "acc-username") value = item.site?.accounts?.[idx]?.username || "";
+      else if (field === "acc-password") value = item.site?.accounts?.[idx]?.password || "";
+      copyToClipboard(value, label);
+    });
+  });
+
   // Edit & Delete handlers
   $("btn-edit-item").onclick = () => startEditMode(item);
   $("btn-delete-item").onclick = () => confirmDeleteItem(item.id, item.title);
@@ -799,7 +1006,8 @@ function renderEditForm(item) {
         <div class="form-group">
           <label for="f-password">${escapeHtml(I18n.t("field.password"))}</label>
           <div class="input-with-action">
-            <input type="password" id="f-password" value="${escapeAttr(p.password || "")}" placeholder="••••••••••••" />
+            <input type="password" id="f-password" value="" placeholder="••••••••••••" autocomplete="new-password" />
+            <button type="button" class="btn-icon" id="f-pw-reveal-btn" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
             <button type="button" class="btn-icon" id="f-pw-gen-btn" title="${escapeAttr(I18n.t("edit.generate_password_title"))}">⚡</button>
           </div>
         </div>
@@ -817,7 +1025,7 @@ function renderEditForm(item) {
       <div class="form-row">
         <div class="form-group">
           <label for="f-domain">${escapeHtml(I18n.t("edit.domain_label"))}</label>
-          <input type="text" id="f-domain" value="${escapeAttr(s.domain || "")}" placeholder="example.com" ${item.id ? "readonly style='opacity:0.75'" : ""} />
+          <input type="text" id="f-domain" value="${escapeAttr(s.domain || "")}" placeholder="example.com" />
         </div>
         <div class="form-group">
           <label for="f-url">${escapeHtml(I18n.t("field.url"))}</label>
@@ -847,7 +1055,10 @@ function renderEditForm(item) {
     fieldsHtml = `
       <div class="form-group">
         <label for="f-secret">${escapeHtml(I18n.t("edit.totp_secret_label"))}</label>
-        <input type="text" id="f-secret" value="${escapeAttr(t.secret || "")}" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" style="font-family: var(--font-mono); letter-spacing: 0.05em;" />
+        <div class="input-with-action">
+          <input type="password" id="f-secret" value="${escapeAttr(t.secret || "")}" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" style="font-family: var(--font-mono); letter-spacing: 0.05em;" />
+          <button type="button" class="btn-icon" id="f-secret-reveal-btn" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
+        </div>
         <span style="font-size:0.75rem; color:var(--text-muted); display:inline-block; margin-top:0.35rem;">
           ${escapeHtml(I18n.t("edit.totp_secret_hint"))}
         </span>
@@ -899,13 +1110,17 @@ function renderAccountEditBox(acc, i) {
         <div class="form-group">
           <label>${escapeHtml(I18n.t("field.password"))}</label>
           <div class="input-with-action">
-            <input type="password" class="acc-password" value="${escapeAttr(acc.password || "")}" placeholder="••••••••••••" />
+            <input type="password" class="acc-password" value="" placeholder="••••••••••••" autocomplete="new-password" />
+            <button type="button" class="btn-icon acc-reveal-pw" data-index="${i}" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
             <button type="button" class="btn-icon btn-acc-gen" data-index="${i}" title="${escapeAttr(I18n.t("edit.generate_password_title"))}">⚡</button>
           </div>
         </div>
         <div class="form-group">
           <label>${escapeHtml(I18n.t("edit.acc_totp"))}</label>
-          <input type="text" class="acc-totp" value="${escapeAttr(acc.totp || "")}" placeholder="Base32 TOTP secret" autocomplete="off" />
+          <div class="input-with-action">
+            <input type="password" class="acc-totp" value="${escapeAttr(acc.totp || "")}" placeholder="Base32 TOTP secret" autocomplete="off" />
+            <button type="button" class="btn-icon acc-reveal-totp" data-index="${i}" title="${escapeAttr(I18n.t("field.show_hide"))}">👁</button>
+          </div>
         </div>
       </div>
       <div class="form-group">
@@ -930,35 +1145,63 @@ function bindEditForm(item) {
   // Save button
   $("btn-save-item").onclick = () => saveItemChanges(item);
 
+  // Senha existente não vai para value=; o botão de revelar a carrega sob demanda.
+  const pwInput = $("f-password");
+  if (pwInput) {
+    pwInput.addEventListener("input", () => {
+      pwInput.dataset.dirty = "1";
+    });
+    const reveal = $("f-pw-reveal-btn");
+    if (reveal) {
+      reveal.onclick = () => {
+        if (!pwInput.value && pwInput.dataset.dirty !== "1") {
+          pwInput.value = item.password?.password || "";
+        }
+        pwInput.type = pwInput.type === "password" ? "text" : "password";
+      };
+    }
+  }
+  if ($("f-secret-reveal-btn")) {
+    $("f-secret-reveal-btn").onclick = () => {
+      const secret = $("f-secret");
+      if (!secret) return;
+      secret.type = secret.type === "password" ? "text" : "password";
+    };
+  }
+
   // Password Generator shortcut for single password
   const pwGenBtn = $("f-pw-gen-btn");
   if (pwGenBtn) {
-    pwGenBtn.onclick = () => openGeneratorForInput($("f-password"));
+    pwGenBtn.onclick = () => {
+      if (pwInput) pwInput.dataset.dirty = "1";
+      openGeneratorForInput($("f-password"));
+    };
   }
 
   // Site accounts handlers
   if (item.type === "site") {
     $("btn-add-account").onclick = () => {
-      const currentAccs = collectSiteAccountsFromDOM();
+      const currentAccs = collectSiteAccountsFromDOM(item.site?.accounts || []);
       currentAccs.push({ label: "", username: "", password: "", totp: "", notes: "" });
       item.site = item.site || {};
       item.site.accounts = currentAccs;
       $("accounts-edit-container").innerHTML = currentAccs.map((acc, i) => renderAccountEditBox(acc, i)).join("");
-      bindSiteAccountButtons();
+      bindSiteAccountButtons(currentAccs);
     };
 
-    bindSiteAccountButtons();
+    bindSiteAccountButtons(item.site?.accounts || []);
   }
 }
 
-function bindSiteAccountButtons() {
+function bindSiteAccountButtons(accounts = []) {
   document.querySelectorAll(".btn-remove-acc").forEach((btn) => {
     btn.onclick = () => {
       const idx = parseInt(btn.getAttribute("data-index"), 10);
-      const accs = collectSiteAccountsFromDOM();
+      const accs = collectSiteAccountsFromDOM(accounts);
       accs.splice(idx, 1);
       $("accounts-edit-container").innerHTML = accs.map((acc, i) => renderAccountEditBox(acc, i)).join("");
-      bindSiteAccountButtons();
+      if (editingItem) editingItem.site = { ...(editingItem.site || {}), accounts: accs };
+      bindSiteAccountButtons(accs);
     };
   });
 
@@ -968,20 +1211,85 @@ function bindSiteAccountButtons() {
       const card = document.querySelector(`.account-edit-box[data-acc-index="${idx}"]`);
       if (card) {
         const input = card.querySelector(".acc-password");
+        if (input) input.dataset.dirty = "1";
         openGeneratorForInput(input);
       }
     };
   });
+
+  document.querySelectorAll(".acc-reveal-pw").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = parseInt(btn.getAttribute("data-index"), 10);
+      const input = document.querySelector(`.account-edit-box[data-acc-index="${idx}"] .acc-password`);
+      if (!input) return;
+      if (!input.value && input.dataset.dirty !== "1") {
+        input.value = accounts[idx]?.password || "";
+      }
+      input.type = input.type === "password" ? "text" : "password";
+    };
+  });
+
+  document.querySelectorAll(".acc-reveal-totp").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = parseInt(btn.getAttribute("data-index"), 10);
+      const input = document.querySelector(`.account-edit-box[data-acc-index="${idx}"] .acc-totp`);
+      if (!input) return;
+      input.type = input.type === "password" ? "text" : "password";
+    };
+  });
 }
 
-function collectSiteAccountsFromDOM() {
-  return [...document.querySelectorAll(".account-edit-box")].map((box) => ({
-    label: box.querySelector(".acc-label")?.value.trim() || "",
-    username: box.querySelector(".acc-username")?.value.trim() || "",
-    password: box.querySelector(".acc-password")?.value || "",
-    totp: box.querySelector(".acc-totp")?.value.trim() || "",
-    notes: box.querySelector(".acc-notes")?.value || "",
-  }));
+function collectSiteAccountsFromDOM(fallback = []) {
+  return [...document.querySelectorAll(".account-edit-box")].map((box, i) => {
+    const pwInput = box.querySelector(".acc-password");
+    let password = "";
+    if (pwInput?.value) {
+      password = pwInput.value;
+    } else if (pwInput?.dataset.dirty === "1") {
+      password = "";
+    } else {
+      password = fallback[i]?.password || "";
+    }
+    return {
+      label: box.querySelector(".acc-label")?.value.trim() || "",
+      username: box.querySelector(".acc-username")?.value.trim() || "",
+      password,
+      totp: box.querySelector(".acc-totp")?.value.trim() || "",
+      notes: box.querySelector(".acc-notes")?.value || "",
+    };
+  });
+}
+
+// Mesma normalização usada pelo servidor para comparar domínios.
+function hostOf(value) {
+  let raw = String(value || "").trim();
+  if (!raw) return "";
+  if (!/:\/\//.test(raw)) raw = "https://" + raw;
+  try {
+    return new URL(raw).hostname.toLowerCase().replace(/^www\./, "");
+  } catch (_) {
+    return "";
+  }
+}
+
+function repointURL(url, newHost) {
+  if (!url || !newHost) return url;
+  try {
+    const u = new URL(/:\/\//.test(url) ? url : "https://" + url);
+    u.host = newHost;
+    return u.toString();
+  } catch (_) {
+    return url;
+  }
+}
+
+async function confirmDomainChange(oldHost, newHost) {
+  return showConfirm(
+    I18n.t("edit.domain_change_title"),
+    I18n.t("edit.domain_change_desc", oldHost || "—", newHost || "—"),
+    I18n.t("edit.domain_change_confirm"),
+    true
+  );
 }
 
 async function saveItemChanges(prev) {
@@ -997,20 +1305,49 @@ async function saveItemChanges(prev) {
     id: prev.id || undefined,
     type: prev.type,
     title,
+    updatedAt: prev.updatedAt,
   };
+  let confirmDomain = "";
 
   if (prev.type === "password") {
+    const pwInput = $("f-password");
+    const password = pwInput && pwInput.value === "" && pwInput.dataset.dirty !== "1"
+      ? (prev.password?.password || "")
+      : (pwInput?.value || "");
+    const newURL = $("f-url").value.trim();
+    if (!isNew) {
+      const oldHost = hostOf(prev.password?.url);
+      const newHost = hostOf(newURL);
+      if (oldHost && newHost && oldHost !== newHost) {
+        if (!(await confirmDomainChange(oldHost, newHost))) return;
+        confirmDomain = `${oldHost}->${newHost}`;
+      }
+    }
     body.password = {
-      url: $("f-url").value.trim(),
+      url: newURL,
       username: $("f-username").value.trim(),
-      password: $("f-password").value,
+      password,
       notes: $("f-notes").value,
     };
   } else if (prev.type === "site") {
+    let domain = $("f-domain")?.value.trim() || "";
+    let url = $("f-url")?.value.trim() || "";
+    if (!isNew) {
+      const oldHost = hostOf(prev.site?.domain || prev.site?.url);
+      const newHost = hostOf(domain);
+      if (oldHost && newHost && oldHost !== newHost) {
+        // Se a URL continuar no host antigo, reaponta junto para manter
+        // domínio e URL coerentes (o servidor confirma A->B).
+        if (url && hostOf(url) === oldHost) url = repointURL(url, newHost);
+        if (!(await confirmDomainChange(oldHost, newHost))) return;
+        confirmDomain = `${oldHost}->${newHost}`;
+      }
+    }
     body.site = {
-      domain: $("f-domain")?.value.trim() || prev.site?.domain || "",
-      url: $("f-url")?.value.trim() || "",
-      accounts: collectSiteAccountsFromDOM(),
+      domain,
+      url,
+      notes: prev.site?.notes || "",
+      accounts: collectSiteAccountsFromDOM(prev.site?.accounts || []),
     };
   } else if (prev.type === "note") {
     body.note = {
@@ -1021,6 +1358,11 @@ async function saveItemChanges(prev) {
       secret: $("f-secret").value.trim(),
     };
   }
+  if (confirmDomain) body.confirmDomain = confirmDomain;
+
+  // Toda criação/edição exige step-up (inclusive POST de item novo).
+  const ok = await ensureStepUp();
+  if (!ok) return;
 
   try {
     let saved;
@@ -1037,6 +1379,28 @@ async function saveItemChanges(prev) {
     await refreshList();
     await openItem(saved.id);
   } catch (err) {
+    if (err.status === 403 && String(err.message).toLowerCase().includes("step-up")) {
+      // api() já pediu a senha e tentou de novo; se veio até aqui, o usuário
+      // cancelou ou a senha falhou.
+      return;
+    }
+    if (err.status === 409) {
+      // Preserva o rascunho; só recarrega se o usuário pedir.
+      const reload = await showConfirm(
+        I18n.t("edit.conflict_title"),
+        I18n.t("edit.conflict_keep"),
+        I18n.t("edit.reload"),
+        false
+      );
+      if (reload) {
+        editMode = false;
+        await refreshList();
+        await openItem(prev.id);
+      } else {
+        showToast(I18n.t("edit.conflict_kept"), "info");
+      }
+      return;
+    }
     showToast(I18n.t("edit.save_error") + err.message, "error");
   }
 }
@@ -1048,6 +1412,9 @@ async function confirmDeleteItem(id, title) {
   );
   if (!confirmed) return;
 
+  const ok = await ensureStepUp();
+  if (!ok) return;
+
   try {
     await api(`/api/items/${id}`, { method: "DELETE" });
     showToast(I18n.t("delete.success"), "info");
@@ -1055,6 +1422,10 @@ async function confirmDeleteItem(id, title) {
     await refreshList();
     renderEmptyDetail();
   } catch (err) {
+    if (err.status === 403 && String(err.message).toLowerCase().includes("step-up")) {
+      // api() já cuidou do step-up.
+      return;
+    }
     showToast(I18n.t("delete.error") + err.message, "error");
   }
 }
@@ -1185,15 +1556,33 @@ async function refreshAutostartLabel() {
 $("extension-connect").onclick = async (e) => {
   e.stopPropagation();
   closeAllDropdowns();
+  if (!(await ensureStepUp())) return;
   try {
-    const { token: extTok } = await api("/api/extension/connect", { method: "POST" });
-    await copyToClipboard(extTok, I18n.t("ext.token_label"));
+    const { code } = await api("/api/extension/pair/code", { method: "POST" });
     await showConfirm(
       I18n.t("ext.modal_title"),
-      I18n.t("ext.modal_desc"),
+      I18n.t("ext.pair_desc", code),
       "OK",
       false
     );
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+$("extension-revoke").onclick = async (e) => {
+  e.stopPropagation();
+  closeAllDropdowns();
+  const ok = await showConfirm(
+    I18n.t("ext.revoke_title"),
+    I18n.t("ext.revoke_desc"),
+    I18n.t("ext.revoke_confirm"),
+    true
+  );
+  if (!ok) return;
+  try {
+    await api("/api/extension/revoke", { method: "POST" });
+    showToast(I18n.t("ext.revoke_success"), "success");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -1212,6 +1601,7 @@ $("autostart-toggle").onclick = async (e) => {
       false
     );
     if (!ok) return;
+    if (!(await ensureStepUp())) return;
     const info = await api("/api/autostart", {
       method: "POST",
       body: JSON.stringify({ enable }),
@@ -1358,20 +1748,17 @@ $("import-file").addEventListener("change", async (e) => {
   );
   if (!confirmed) return;
 
+  if (!(await ensureStepUp())) return;
+
   try {
     const text = await file.text();
-    const headers = { "Content-Type": "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch("/api/import/bitwarden", {
-      method: "POST",
-      headers,
-      body: text,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || res.statusText);
-
+    const data = await api("/api/import/bitwarden", { method: "POST", body: text });
     const dup = data.duplicates ? I18n.t("import.duplicates_removed", data.duplicates) : "";
     showToast(I18n.t("import.success", data.sites, data.accounts, data.notes, dup), "success");
+    if (data.failed) {
+      showToast(I18n.t("import.partial", data.failed), "error");
+    }
+    // Recarrega sempre: o relatório pode ter gravado menos do que o arquivo.
     await refreshList();
   } catch (err) {
     showToast(I18n.t("import.error") + err.message, "error");
@@ -1387,6 +1774,7 @@ $("merge-domain").onclick = async () => {
     true
   );
   if (!confirmed) return;
+  if (!(await ensureStepUp())) return;
 
   try {
     const data = await api("/api/vault/merge-by-domain", { method: "POST" });
@@ -1406,6 +1794,7 @@ $("dedup-sites").onclick = async () => {
     true
   );
   if (!confirmed) return;
+  if (!(await ensureStepUp())) return;
   try {
     const data = await api("/api/vault/dedup", { method: "POST" });
     showToast(I18n.t("dedup.success", data.removed, data.sites), "success");
@@ -1443,16 +1832,6 @@ function escapeAttr(s) {
   return escapeHtml(s);
 }
 
-function escapeJs(s) {
-  if (s == null) return "";
-  return String(s)
-    .replace(/\\/g, "\\\\")
-    .replace(/'/g, "\\'")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "");
-}
-
 function formatUrl(url) {
   if (!url) return "#";
   if (!/^https?:\/\//i.test(url)) {
@@ -1466,6 +1845,11 @@ function formatDate(isoStr) {
 }
 
 // Start application
+const initialEmptyCreate = $("empty-create-btn");
+if (initialEmptyCreate) {
+  initialEmptyCreate.addEventListener("click", () => $("new-item-btn").click());
+}
+
 init().catch((e) => {
   showAuth(false);
   $("auth-error").textContent = e.message;

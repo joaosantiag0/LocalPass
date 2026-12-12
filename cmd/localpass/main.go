@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/joaosantiago/localpass/internal/autostart"
 	"github.com/joaosantiago/localpass/internal/server"
@@ -100,8 +101,10 @@ Uso:
 No app: Ferramentas → Iniciar com o sistema
 
 Variáveis:
-  LOCALPASS_DB    Caminho do vault.db
-  LOCALPASS_ADDR  Endereço (padrão 127.0.0.1:17890)`)
+  LOCALPASS_DB               Caminho do vault.db
+  LOCALPASS_ADDR             Endereço (padrão 127.0.0.1:17890; não-loopback é recusado)
+  LOCALPASS_ALLOW_NONLOOPBACK=1  Permite endereço não-loopback (não recomendado)
+  LOCALPASS_EXTENSION_ID     ID/origem exata da extensão permitida no pareamento`)
 }
 
 func runServer(args []string) {
@@ -127,6 +130,9 @@ func runServer(args []string) {
 	if a := os.Getenv("LOCALPASS_ADDR"); a != "" {
 		addr = a
 	}
+	if !isLoopbackAddr(addr) && os.Getenv("LOCALPASS_ALLOW_NONLOOPBACK") != "1" {
+		log.Fatalf("LOCALPASS_ADDR=%q não é loopback; use LOCALPASS_ALLOW_NONLOOPBACK=1 para assumir o risco", addr)
+	}
 
 	handler := server.New(v).Handler()
 	fmt.Println("Cofre:", path)
@@ -134,38 +140,76 @@ func runServer(args []string) {
 	if !info.Enabled {
 		fmt.Println("Início no boot: execute «localpass boot on» ou use Ferramentas no app")
 	}
+
+	open := func(url string) {}
 	if !*noBrowser {
-		openBrowser("http://" + addr)
+		open = openBrowser
+	}
+	if err := serveHTTP(addr, handler, open); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// serveHTTP só abre o navegador depois que o net.Listen teve sucesso; assim
+// uma porta ocupada nunca leva a uma página de outro processo pedindo a senha.
+func serveHTTP(addr string, handler http.Handler, openBrowserFn func(string)) error {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	if strings.HasPrefix(addr, "127.0.0.1:") {
 		port := strings.TrimPrefix(addr, "127.0.0.1:")
 		ln4, err := net.Listen("tcp", addr)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
+		defer ln4.Close()
 		fmt.Println("LocalPass em http://127.0.0.1:" + port)
 		ln6, err6 := net.Listen("tcp", "[::1]:"+port)
 		if err6 == nil {
+			defer ln6.Close()
 			fmt.Println("LocalPass em http://localhost:" + port)
 			go func() {
-				_ = http.Serve(ln6, handler)
+				_ = srv.Serve(ln6)
 			}()
+		} else {
+			log.Printf("aviso: [::1]:%s indisponível (%v); seguindo somente em 127.0.0.1", port, err6)
 		}
-		if err := http.Serve(ln4, handler); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
+		openBrowserFn("http://127.0.0.1:" + port)
+		if err := srv.Serve(ln4); err != nil && err != http.ErrServerClosed {
+			return err
 		}
-		return
+		return nil
 	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+	defer ln.Close()
 	fmt.Println("LocalPass em http://" + ln.Addr().String())
-	if err := http.Serve(ln, handler); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+	openBrowserFn("http://" + ln.Addr().String())
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		return err
 	}
+	return nil
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func openBrowser(url string) {
