@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/joaosantiago/localpass/internal/autostart"
+	"github.com/joaosantiago/localpass/internal/nativehost"
 	"github.com/joaosantiago/localpass/internal/server"
 	"github.com/joaosantiago/localpass/internal/vault"
 )
@@ -38,6 +39,12 @@ func main() {
 			return
 		case "serve":
 			runServer(os.Args[2:])
+			return
+		case "install-native-host":
+			installNativeHost(os.Args[2:], false)
+			return
+		case "uninstall-native-host":
+			installNativeHost(os.Args[2:], true)
 			return
 		case "help", "-h", "--help":
 			printHelp()
@@ -97,6 +104,8 @@ Uso:
   localpass boot on      Copia o executável e inicia com o sistema
   localpass boot off     Remove do início automático
   localpass boot status  Mostra se o boot está ativo
+  localpass install-native-host    Instala o host do Chrome (Native Messaging)
+  localpass uninstall-native-host  Remove o host do Chrome
 
 No app: Ferramentas → Iniciar com o sistema
 
@@ -104,7 +113,8 @@ Variáveis:
   LOCALPASS_DB               Caminho do vault.db
   LOCALPASS_ADDR             Endereço (padrão 127.0.0.1:17890; não-loopback é recusado)
   LOCALPASS_ALLOW_NONLOOPBACK=1  Permite endereço não-loopback (não recomendado)
-  LOCALPASS_EXTENSION_ID     ID/origem exata da extensão permitida no pareamento`)
+  LOCALPASS_EXTENSION_ID     ID/origem exata da extensão permitida no pareamento
+  LOCALPASS_SOCKET           Socket do Native Messaging (padrão ~/.localpass/localpass.sock)`)
 }
 
 func runServer(args []string) {
@@ -134,7 +144,20 @@ func runServer(args []string) {
 		log.Fatalf("LOCALPASS_ADDR=%q não é loopback; use LOCALPASS_ALLOW_NONLOOPBACK=1 para assumir o risco", addr)
 	}
 
-	handler := server.New(v).Handler()
+	srv := server.New(v)
+	defer srv.Close()
+	if socketPath, err := nativehost.DefaultSocketPath(); err != nil {
+		log.Printf("aviso: caminho do socket nativo indisponível: %v", err)
+	} else if ln, err := srv.ListenUnix(socketPath); err != nil {
+		// O HTTP continua funcionando (dashboard); a extensão mostra app_offline.
+		log.Printf("aviso: socket Native Messaging indisponível (%v); a extensão não vai conectar", err)
+	} else {
+		defer os.Remove(socketPath)
+		defer ln.Close()
+		go srv.ServeNative(ln)
+		fmt.Println("Native Messaging:", socketPath)
+	}
+	handler := srv.Handler()
 	fmt.Println("Cofre:", path)
 	info, _ := autostart.GetInfo()
 	if !info.Enabled {
@@ -197,6 +220,75 @@ func serveHTTP(addr string, handler http.Handler, openBrowserFn func(string)) er
 		return err
 	}
 	return nil
+}
+
+// installNativeHost escreve (ou remove) o manifest de Native Messaging do
+// Chrome em ~/Library/Application Support/Google/Chrome/NativeMessagingHosts.
+func installNativeHost(args []string, uninstall bool) {
+	fs := flag.NewFlagSet("install-native-host", flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "mostra o manifest e o caminho sem gravar")
+	nmhPath := fs.String("nmh-path", "", "caminho explícito do binário localpass-nmh")
+	extensionID := fs.String("extension-id", "", "ID fixo da extensão (padrão: ID embutido)")
+	_ = fs.Parse(args)
+
+	if uninstall {
+		path, removed, err := nativehost.UninstallManifest()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if removed {
+			fmt.Println("Host nativo removido:", path)
+		} else {
+			fmt.Println("Host nativo não estava instalado:", path)
+		}
+		return
+	}
+
+	id := strings.TrimSpace(*extensionID)
+	if id == "" {
+		if env := strings.TrimSpace(os.Getenv("LOCALPASS_EXTENSION_ID")); env != "" {
+			if origin := nativehost.NormalizeOrigin(env); origin != "" {
+				id = strings.TrimPrefix(origin, "chrome-extension://")
+			}
+		}
+	}
+	if id == "" {
+		id = nativehost.DefaultExtensionID
+	}
+	if !nativehost.ValidateExtensionID(id) {
+		log.Fatalf("ID de extensão inválido: %q", id)
+	}
+
+	resolved := strings.TrimSpace(*nmhPath)
+	if resolved == "" {
+		var err error
+		resolved, err = nativehost.ResolveNMHPath()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	manifest, err := nativehost.BuildManifest(resolved, id)
+	if err != nil {
+		log.Fatal(err)
+	}
+	raw, err := nativehost.MarshalManifest(manifest)
+	if err != nil {
+		log.Fatal(err)
+	}
+	manifestPath, _ := nativehost.ManifestPath()
+	if *dryRun {
+		fmt.Println("Manifest (dry-run), alvo:", manifestPath)
+		fmt.Print(string(raw))
+		return
+	}
+	path, err := nativehost.InstallManifest(manifest)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Host nativo instalado:", path)
+	fmt.Println("Extensão permitida: chrome-extension://" + id + "/")
+	fmt.Println("Binário NMH:", manifest.Path)
+	fmt.Println("Recarregue a extensão no Chrome (chrome://extensions) e pareie de novo.")
 }
 
 func isLoopbackAddr(addr string) bool {

@@ -110,6 +110,16 @@ func (v *Vault) initSchema() error {
 			updated_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_items_title ON items(title);
+		CREATE TABLE IF NOT EXISTS devices (
+			id TEXT PRIMARY KEY,
+			origin TEXT NOT NULL,
+			name TEXT NOT NULL,
+			secret TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			last_used_at INTEGER NOT NULL DEFAULT 0,
+			revoked INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_devices_revoked ON devices(revoked);
 	`)
 	if err != nil {
 		return err

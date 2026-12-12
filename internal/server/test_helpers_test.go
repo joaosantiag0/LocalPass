@@ -74,14 +74,6 @@ func (e *testEnv) dashboardHeaders(stepUp string) map[string]string {
 	return h
 }
 
-func (e *testEnv) extHeaders(origin, token string) map[string]string {
-	h := map[string]string{"Authorization": "Bearer " + token}
-	if origin != "" {
-		h["Origin"] = origin
-	}
-	return h
-}
-
 func (e *testEnv) stepUp() string {
 	e.t.Helper()
 	w := e.do(http.MethodPost, "/api/vault/stepup", map[string]string{"password": testMaster}, e.dashboardHeaders(""))
@@ -95,31 +87,6 @@ func (e *testEnv) stepUp() string {
 		e.t.Fatal(err)
 	}
 	return res.StepUpToken
-}
-
-func (e *testEnv) pairExtension(origin string) string {
-	e.t.Helper()
-	w := e.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, e.dashboardHeaders(e.stepUp()))
-	if w.Code != http.StatusOK {
-		e.t.Fatalf("pair code falhou: %d %s", w.Code, w.Body.String())
-	}
-	var codeRes struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &codeRes); err != nil {
-		e.t.Fatal(err)
-	}
-	w = e.do(http.MethodPost, "/api/extension/pair", map[string]string{"code": codeRes.Code}, map[string]string{"Origin": origin})
-	if w.Code != http.StatusOK {
-		e.t.Fatalf("pair falhou: %d %s", w.Code, w.Body.String())
-	}
-	var res struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		e.t.Fatal(err)
-	}
-	return res.Token
 }
 
 func (e *testEnv) createSite(domain, url, username, password, totp, notes string) map[string]interface{} {

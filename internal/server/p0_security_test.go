@@ -8,196 +8,182 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaosantiago/localpass/internal/nativehost"
 	"github.com/joaosantiago/localpass/internal/vault"
 )
 
-// 1/2. Origem errada, outra extensão, Origin ausente e token principal.
-func TestP0OriginAndExtensionIdentity(t *testing.T) {
+// 1/2. Identidade do dispositivo, nonce de uso único e revogação.
+func TestP1NativeIdentityNonceAndRevoke(t *testing.T) {
 	env := newTestEnv(t)
+	c := env.startNative(t)
 
-	// Sem pareamento, rota de extensão não autentica (401/403).
-	w := env.do(http.MethodGet, "/api/extension/status", nil, map[string]string{"Origin": testOriginA})
-	if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
-		t.Fatalf("extensão não pareada: esperava 401/403, obteve %d", w.Code)
+	// Origem diferente da permitida é recusada antes de qualquer nonce.
+	bad := c.callErr("hello", map[string]interface{}{
+		"origin": testOriginB, "deviceId": "", "version": 1,
+	})
+	if bad.Code != "forbidden_origin" {
+		t.Fatalf("origem errada: esperava forbidden_origin, obteve %q (%s)", bad.Code, bad.Error)
 	}
 
-	extToken := env.pairExtension(testOriginA)
-
-	// Outra extensão (ID diferente) é bloqueada antes do handler.
-	w = env.do(http.MethodGet, "/api/extension/status", nil, env.extHeaders(testOriginB, extToken))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("outra extensão: esperava 403, obteve %d: %s", w.Code, w.Body.String())
+	id, secret := env.pairDevice(t, c)
+	hello := c.hello(id)
+	nonce, _ := hello["nonce"].(string)
+	if nonce == "" {
+		t.Fatal("hello sem nonce")
 	}
 
-	// Origin ausente sem token -> 401; com token válido -> 200 (comportamento NV1 do Chrome).
-	w = env.do(http.MethodGet, "/api/extension/status", nil, map[string]string{})
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("Origin ausente sem token: esperava 401, obteve %d", w.Code)
-	}
-	w = env.do(http.MethodGet, "/api/extension/status", nil, env.extHeaders("", extToken))
-	if w.Code != http.StatusOK {
-		t.Fatalf("Origin ausente com token: esperava 200, obteve %d: %s", w.Code, w.Body.String())
+	// MAC inválido não autentica.
+	if env := c.callErr("auth", map[string]interface{}{
+		"deviceId": id, "nonce": nonce, "mac": "00",
+	}); env.Code != "unauthorized" {
+		t.Fatalf("MAC inválido: esperava unauthorized, obteve %q", env.Code)
 	}
 
-	// Token principal não é aceito como token de extensão.
-	w = env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, env.extHeaders(testOriginA, env.token))
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("token principal na extensão: esperava 401, obteve %d", w.Code)
+	// O mesmo nonce não pode ser reutilizado (segunda tentativa, mesmo com MAC
+	// correto, falha porque o desafio já foi consumido).
+	mac, err := nativehost.ChallengeMAC(secret, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := c.callErr("auth", map[string]interface{}{
+		"deviceId": id, "nonce": nonce, "mac": mac,
+	})
+	if replay.Code != "nonce_invalid" {
+		t.Fatalf("replay de nonce: esperava nonce_invalid, obteve %q", replay.Code)
 	}
 
-	// Revogar pelo dashboard invalida a credencial da extensão.
-	w = env.do(http.MethodPost, "/api/extension/revoke", map[string]string{}, env.dashboardHeaders(""))
+	// Nova sessão autentica normalmente.
+	c2 := env.startNative(t)
+	c2.authenticate(id, secret)
+
+	// Revogar um dispositivo mata a sessão já aberta dele.
+	w := env.do(http.MethodDelete, "/api/devices/"+id, nil, env.dashboardHeaders(""))
 	if w.Code != http.StatusOK {
 		t.Fatalf("revoke: esperava 200, obteve %d: %s", w.Code, w.Body.String())
 	}
-	w = env.do(http.MethodGet, "/api/extension/status", nil, env.extHeaders(testOriginA, extToken))
-	if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
-		t.Fatalf("após revoke, esperava 401/403, obteve %d", w.Code)
+	denied := c2.callErr("match", map[string]interface{}{"origin": "https://example.com"})
+	if denied.Code != "device_revoked" {
+		t.Fatalf("após revoke: esperava device_revoked, obteve %q", denied.Code)
 	}
 }
 
-func TestP0ExtensionIDFromEnv(t *testing.T) {
+func TestP1ExtensionIDFromEnv(t *testing.T) {
 	const envOrigin = "chrome-extension://cccccccccccccccccccccccccccccccc"
 	t.Setenv("LOCALPASS_EXTENSION_ID", "cccccccccccccccccccccccccccccccc")
 	env := newTestEnv(t)
 
-	w := env.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
-	if w.Code != http.StatusOK {
-		t.Fatalf("pair code: %d %s", w.Code, w.Body.String())
+	// Outra origem não passa do hello.
+	other := env.startNative(t)
+	other.origin = testOriginA
+	if resp := other.callErr("hello", map[string]interface{}{"origin": testOriginA}); resp.Code != "forbidden_origin" {
+		t.Fatalf("ID fora da env: esperava forbidden_origin, obteve %q", resp.Code)
 	}
-	var code struct {
-		Code string `json:"code"`
-	}
-	decodeJSON(t, w, &code)
 
-	// Extensão diferente da env é negada.
-	w = env.do(http.MethodPost, "/api/extension/pair", map[string]string{"code": code.Code}, map[string]string{"Origin": testOriginA})
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("ID fora da env: esperava 403, obteve %d", w.Code)
-	}
 	// A extensão da env pareia.
-	w = env.do(http.MethodPost, "/api/extension/pair", map[string]string{"code": code.Code}, map[string]string{"Origin": envOrigin})
-	if w.Code != http.StatusOK {
-		t.Fatalf("ID da env: esperava 200, obteve %d: %s", w.Code, w.Body.String())
+	c := env.startNative(t)
+	if c.origin != envOrigin {
+		t.Fatalf("origem esperada %s, helper montou %s", envOrigin, c.origin)
 	}
+	id, secret := env.pairDevice(t, c)
+	c.authenticate(id, secret)
 }
 
 // 3/9/10. Grant de uso único, TTL, vínculo tab/frame, HTTPS-only.
 func TestP0FillGrantReplayExpiryAndBinding(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	env.createSite("example.com", "https://example.com/login", "user", "pw-secreto", "", "")
-	headers := env.extHeaders(testOriginA, extToken)
+	c, _ := env.authedNative(t)
 
-	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	var creds []extensionCredential
-	decodeJSON(t, w, &creds)
+	match := c.callOK("match", map[string]interface{}{"origin": "https://example.com"})
+	creds := credsFrom(t, match)
 	if len(creds) != 1 {
 		t.Fatalf("esperava 1 credencial, obteve %d", len(creds))
 	}
 
 	// HTTP é negado no fill.
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	if resp := c.callErr("fill.request", map[string]interface{}{
 		"itemId": creds[0].ItemID, "origin": "http://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("HTTP fill: esperava 403, obteve %d: %s", w.Code, w.Body.String())
+	}); resp.Code != "http_blocked" {
+		t.Fatalf("HTTP fill: esperava http_blocked, obteve %q", resp.Code)
 	}
 
 	fill := func() string {
-		w := env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+		res := c.callOK("fill.request", map[string]interface{}{
 			"itemId": creds[0].ItemID, "origin": "https://example.com", "tabId": 7, "frameId": 0,
-		}, headers)
-		if w.Code != http.StatusOK {
-			t.Fatalf("fill: %d %s", w.Code, w.Body.String())
+		})
+		id, _ := res["grantId"].(string)
+		if id == "" {
+			t.Fatalf("fill sem grantId: %+v", res)
 		}
-		var grant struct {
-			GrantID string `json:"grantId"`
-		}
-		decodeJSON(t, w, &grant)
-		return grant.GrantID
+		return id
 	}
 
 	grantID := fill()
 
-	// Grant de outro tab/frame -> 403 e não consome.
-	w = env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
+	// Grant de outro tab/frame -> erro e não consome.
+	if resp := c.callErr("fill.redeem", map[string]interface{}{
 		"grantId": grantID, "origin": "https://example.com", "tabId": 8, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("tab trocado: esperava 403, obteve %d", w.Code)
+	}); resp.Code != "forbidden" {
+		t.Fatalf("tab trocado: esperava forbidden, obteve %q", resp.Code)
 	}
 
-	// Uso válido -> 200.
-	w = env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
+	// Uso válido -> segredo.
+	c.callOK("fill.redeem", map[string]interface{}{
 		"grantId": grantID, "origin": "https://example.com", "tabId": 7, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusOK {
-		t.Fatalf("redeem válido: esperava 200, obteve %d: %s", w.Code, w.Body.String())
-	}
+	})
 
-	// Replay -> 409.
-	w = env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
+	// Replay -> grant_replay.
+	if resp := c.callErr("fill.redeem", map[string]interface{}{
 		"grantId": grantID, "origin": "https://example.com", "tabId": 7, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("replay: esperava 409, obteve %d", w.Code)
+	}); resp.Code != "grant_replay" {
+		t.Fatalf("replay: esperava grant_replay, obteve %q", resp.Code)
 	}
 
-	// Expiração -> 401.
+	// Expiração -> grant_invalid.
 	env.srv.fillGrantTTL = time.Millisecond
 	grantID = fill()
 	time.Sleep(5 * time.Millisecond)
-	w = env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
+	if resp := c.callErr("fill.redeem", map[string]interface{}{
 		"grantId": grantID, "origin": "https://example.com", "tabId": 7, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("grant expirado: esperava 401, obteve %d", w.Code)
+	}); resp.Code != "grant_invalid" {
+		t.Fatalf("grant expirado: esperava grant_invalid, obteve %q", resp.Code)
 	}
 }
 
 // 4. Cofre bloqueado não entrega segredo.
 func TestP0LockedVaultNoSecret(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	env.createSite("example.com", "https://example.com", "user", "pw", "", "")
+	c, _ := env.authedNative(t)
 	env.vault.Lock()
-	headers := env.extHeaders(testOriginA, extToken)
 
-	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	if w.Code != http.StatusLocked {
-		t.Fatalf("match bloqueado: esperava 423, obteve %d", w.Code)
+	if resp := c.callErr("match", map[string]interface{}{"origin": "https://example.com"}); resp.Code != "locked" {
+		t.Fatalf("match bloqueado: esperava locked, obteve %q", resp.Code)
 	}
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	if resp := c.callErr("fill.request", map[string]interface{}{
 		"itemId": "x", "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusLocked {
-		t.Fatalf("fill bloqueado: esperava 423, obteve %d", w.Code)
+	}); resp.Code != "locked" {
+		t.Fatalf("fill bloqueado: esperava locked, obteve %q", resp.Code)
 	}
 }
 
 // 5. Auditoria/log não contém senha nem TOTP.
 func TestP0NoSecretInAudit(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	const password = "SENHA-QUE-NAO-PODE-VAZAR"
 	const totpSecret = "JBSWY3DPEHPK3PXP"
 	env.createSite("example.com", "https://example.com", "user", password, totpSecret, "nota-secreta")
-	headers := env.extHeaders(testOriginA, extToken)
+	c, _ := env.authedNative(t)
 
-	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	var creds []extensionCredential
-	decodeJSON(t, w, &creds)
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	match := c.callOK("match", map[string]interface{}{"origin": "https://example.com"})
+	creds := credsFrom(t, match)
+	fill := c.callOK("fill.request", map[string]interface{}{
 		"itemId": creds[0].ItemID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	var grant struct {
-		GrantID string `json:"grantId"`
-	}
-	decodeJSON(t, w, &grant)
-	env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
-		"grantId": grant.GrantID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
+	})
+	grantID, _ := fill["grantId"].(string)
+	c.callOK("fill.redeem", map[string]interface{}{
+		"grantId": grantID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
+	})
 
 	raw, err := json.Marshal(env.srv.AuditLog())
 	if err != nil {
@@ -298,7 +284,6 @@ func TestP0SecurityHeadersAndStaticXSS(t *testing.T) {
 // 13/14/15/17. PUT/DELETE com step-up, domínio, round-trip e concorrência.
 func TestP0ItemWriteStepUpDomainRoundTripConflict(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	item := env.createSite("a.com", "https://a.com/login", "user", "pw", "JBSWY3DPEHPK3PXP", "nota do site")
 	id := item["id"].(string)
 
@@ -310,14 +295,19 @@ func TestP0ItemWriteStepUpDomainRoundTripConflict(t *testing.T) {
 	var original map[string]interface{}
 	decodeJSON(t, w, &original)
 
-	// Extensão não escreve.
-	w = env.do(http.MethodPut, "/api/items/"+id, original, env.extHeaders(testOriginA, extToken))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("PUT com token de extensão: esperava 403, obteve %d", w.Code)
+	// Sem o token do dashboard, /api/items não abre nada (a extensão não tem
+	// mais nenhum token HTTP).
+	w = env.do(http.MethodGet, "/api/items", nil, nil)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/items sem token: esperava 401, obteve %d", w.Code)
 	}
-	w = env.do(http.MethodDelete, "/api/items/"+id, nil, env.extHeaders(testOriginA, extToken))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("DELETE com token de extensão: esperava 403, obteve %d", w.Code)
+	w = env.do(http.MethodPut, "/api/items/"+id, original, nil)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("PUT sem token: esperava 401, obteve %d", w.Code)
+	}
+	w = env.do(http.MethodDelete, "/api/items/"+id, nil, nil)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("DELETE sem token: esperava 401, obteve %d", w.Code)
 	}
 
 	// Dashboard sem step-up também é negado.
@@ -491,46 +481,38 @@ func TestP0InvalidTOTPRejected(t *testing.T) {
 // Porta explícita no item não é reaproveitada em outra porta.
 func TestP0OriginPortBinding(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	item := env.createSite("example.com", "https://example.com:8443/login", "user", "pw", "", "")
 	id := item["id"].(string)
-	headers := env.extHeaders(testOriginA, extToken)
+	c, _ := env.authedNative(t)
 
-	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	var creds []extensionCredential
-	decodeJSON(t, w, &creds)
+	creds := credsFrom(t, c.callOK("match", map[string]interface{}{"origin": "https://example.com"}))
 	if len(creds) != 0 {
 		t.Fatalf("item de :8443 não pode casar na porta padrão: %+v", creds)
 	}
 
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	if resp := c.callErr("fill.request", map[string]interface{}{
 		"itemId": id, "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("fill em porta padrão: esperava 403, obteve %d", w.Code)
+	}); resp.Code != "forbidden" {
+		t.Fatalf("fill em porta padrão: esperava forbidden, obteve %q", resp.Code)
 	}
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	c.callOK("fill.request", map[string]interface{}{
 		"itemId": id, "origin": "https://example.com:8443", "tabId": 1, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusOK {
-		t.Fatalf("fill na porta correta: esperava 200, obteve %d: %s", w.Code, w.Body.String())
-	}
+	})
 }
 
 // Auto-lock: match/status não renovam atividade; fill renova.
 func TestP0MatchDoesNotRenewActivity(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	env.createSite("example.com", "https://example.com", "user", "pw", "", "")
-	headers := env.extHeaders(testOriginA, extToken)
+	c, _ := env.authedNative(t)
 
 	old := time.Now().Add(-time.Minute)
 	env.srv.activityMu.Lock()
 	env.srv.lastActivity = old
 	env.srv.activityMu.Unlock()
 
-	env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	env.do(http.MethodGet, "/api/extension/status", nil, headers)
+	c.callOK("match", map[string]interface{}{"origin": "https://example.com"})
+	c.callOK("status", map[string]interface{}{})
 	env.do(http.MethodGet, "/api/status", nil, nil)
 
 	env.srv.activityMu.Lock()

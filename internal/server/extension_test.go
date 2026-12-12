@@ -2,61 +2,60 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"testing"
 )
 
-// match devolve somente metadados; o segredo só sai no fill/redeem de uso único.
-func TestExtensionMetadataAndFill(t *testing.T) {
+// O caminho nativo devolve somente metadados no match; o segredo só sai no
+// redeem de uso único, depois do nonce/pareamento.
+func TestNativeExtensionMetadataAndFill(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	env.createSite("github.com", "https://github.com/login", "user@example.com", "senha-secreta", "", "")
+	c, _ := env.authedNative(t)
 
-	w := env.do(http.MethodGet,
-		"/api/extension/match?origin=https%3A%2F%2Fgithub.com",
-		nil, env.extHeaders(testOriginA, extToken))
-	if w.Code != http.StatusOK {
-		t.Fatalf("match esperava 200, obteve %d: %s", w.Code, w.Body.String())
+	match := c.callOK("match", map[string]interface{}{"origin": "https://github.com"})
+	raw, _ := json.Marshal(match)
+	if bytes.Contains(raw, []byte(`"password"`)) || bytes.Contains(raw, []byte("senha-secreta")) {
+		t.Fatalf("match não pode conter senha: %s", raw)
 	}
-	var creds []extensionCredential
-	decodeJSON(t, w, &creds)
-	if len(creds) != 1 {
-		t.Fatalf("esperava 1 credencial, obteve %d", len(creds))
-	}
-	if creds[0].Username != "user@example.com" || creds[0].ItemID == "" {
-		t.Fatalf("metadados inesperados: %+v", creds[0])
-	}
-	if bytes.Contains(w.Body.Bytes(), []byte(`"password"`)) {
-		t.Fatalf("match não pode conter password: %s", w.Body.String())
+	creds := credsFrom(t, match)
+	if len(creds) != 1 || creds[0].Username != "user@example.com" || creds[0].ItemID == "" {
+		t.Fatalf("metadados inesperados: %+v", creds)
 	}
 
-	fill := env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	fill := c.callOK("fill.request", map[string]interface{}{
 		"itemId": creds[0].ItemID, "accountIndex": 0,
 		"origin": "https://github.com", "tabId": 7, "frameId": 0,
-	}, env.extHeaders(testOriginA, extToken))
-	if fill.Code != http.StatusOK {
-		t.Fatalf("fill esperava 200, obteve %d: %s", fill.Code, fill.Body.String())
+	})
+	raw, _ = json.Marshal(fill)
+	if bytes.Contains(raw, []byte(`"password"`)) {
+		t.Fatalf("fill.request não pode devolver segredo: %s", raw)
 	}
-	if bytes.Contains(fill.Body.Bytes(), []byte(`"password"`)) {
-		t.Fatalf("fill não pode devolver o segredo antes do redeem: %s", fill.Body.String())
-	}
-	var grant struct {
-		GrantID string `json:"grantId"`
-	}
-	decodeJSON(t, fill, &grant)
+	grantID, _ := fill["grantId"].(string)
 
-	redeem := env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
-		"grantId": grant.GrantID, "origin": "https://github.com", "tabId": 7, "frameId": 0,
-	}, env.extHeaders(testOriginA, extToken))
-	if redeem.Code != http.StatusOK {
-		t.Fatalf("redeem esperava 200, obteve %d: %s", redeem.Code, redeem.Body.String())
-	}
-	var secret struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	decodeJSON(t, redeem, &secret)
-	if secret.Username != "user@example.com" || secret.Password != "senha-secreta" {
+	secret := c.callOK("fill.redeem", map[string]interface{}{
+		"grantId": grantID, "origin": "https://github.com", "tabId": 7, "frameId": 0,
+	})
+	if secret["username"] != "user@example.com" || secret["password"] != "senha-secreta" {
 		t.Fatalf("segredo inesperado: %+v", secret)
+	}
+}
+
+// Nenhuma rota HTTP da extensão continua aceitando chamadas.
+func TestExtensionHTTPEndpointsGone(t *testing.T) {
+	env := newTestEnv(t)
+	for _, path := range []string{
+		"/api/extension/status",
+		"/api/extension/match?origin=https%3A%2F%2Fexample.com",
+		"/api/extension/pair/code",
+		"/api/extension/pair",
+		"/api/extension/fill",
+		"/api/extension/unlock",
+	} {
+		w := env.do(http.MethodPost, path, map[string]string{}, nil)
+		if w.Code != http.StatusGone {
+			t.Fatalf("%s deveria responder 410, obteve %d: %s", path, w.Code, w.Body.String())
+		}
 	}
 }
