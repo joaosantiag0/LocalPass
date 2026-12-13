@@ -90,6 +90,27 @@ func TestP0ExtensionStaticHasNoVaultAccessOrPageSecrets(t *testing.T) {
 	}
 }
 
+func TestP1ShowAuthClosesDevicesModalAndClearsList(t *testing.T) {
+	app := readFile(t, "static/app.js")
+	start := strings.Index(app, "function showAuth(")
+	if start < 0 {
+		t.Fatal("showAuth não encontrado em app.js")
+	}
+	end := strings.Index(app[start:], "\nfunction showMain(")
+	if end < 0 {
+		t.Fatal("fim de showAuth não encontrado")
+	}
+	body := app[start : start+end]
+	// O modal de dispositivos mostra nomes/datas de navegadores pareados; ele
+	// não pode sobreviver ao lock/unlock nem deixar a lista residente no DOM.
+	if !strings.Contains(body, "closeDevicesModal()") {
+		t.Fatal("showAuth deveria fechar o modal de dispositivos")
+	}
+	if !strings.Contains(body, `$("devices-list").innerHTML = ""`) {
+		t.Fatal("showAuth deveria limpar #devices-list")
+	}
+}
+
 func TestP1ExtensionManifestNativeOnly(t *testing.T) {
 	var manifest map[string]interface{}
 	if err := json.Unmarshal([]byte(readFile(t, "../../extension/manifest.json")), &manifest); err != nil {

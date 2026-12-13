@@ -259,6 +259,9 @@ function showAuth(create) {
   if (clearSearchBtn) clearSearchBtn.classList.add("hidden");
   closeAllDropdowns();
   closeGeneratorModal();
+  closeDevicesModal();
+  $("devices-list").innerHTML = "";
+  $("devices-empty").classList.add("hidden");
   $("gen-password-display").textContent = "";
   closeStepUp(false);
   if (!$("confirm-modal").classList.contains("hidden")) closeConfirm(false);
