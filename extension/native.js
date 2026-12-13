@@ -305,12 +305,15 @@ async function lpNativeCall(type, data) {
 }
 
 async function lpNativePair(code, name) {
+  // Lê o dispositivo anterior ANTES do hello: se ele foi invalidado (ex.:
+  // IndexedDB apagado, migração v1), lpEnsureSession pode limpar o storage e
+  // ainda assim queremos mandar previousDeviceId para apagar a linha órfã.
+  const previous = await lpDeviceCreds();
   // Garante o hello (nonce/origem) antes de enviar o código. Uma sessão antiga
   // pode falhar; o pareamento em si só precisa da origem e do código.
   await lpEnsureSession().catch((e) => {
     if (e.code === "app_offline" || e.code === "protocol_mismatch") throw e;
   });
-  const previous = await lpDeviceCreds();
   const key = await LPDeviceKey.generateSigningKey();
   const res = await lpNativeRaw("pair", {
     code: String(code || "").trim(),
