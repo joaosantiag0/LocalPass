@@ -1,9 +1,11 @@
 package nativehost
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,7 +125,7 @@ func TestInstallAndUninstallManifestIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := InstallManifest(m)
+	path, err := InstallManifest(m, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +140,7 @@ func TestInstallAndUninstallManifestIdempotent(t *testing.T) {
 		t.Fatalf("manifest deveria ser 0600, está %o", info.Mode().Perm())
 	}
 	// Idempotente: reescrever não falha e mantém o conteúdo.
-	if _, err := InstallManifest(m); err != nil {
+	if _, err := InstallManifest(m, false); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := os.ReadFile(path)
@@ -148,10 +150,54 @@ func TestInstallAndUninstallManifestIdempotent(t *testing.T) {
 	if !strings.Contains(string(loaded), `"name": "`+HostName+`"`) {
 		t.Fatalf("conteúdo inesperado: %s", loaded)
 	}
-	if _, removed, err := UninstallManifest(); err != nil || !removed {
+	if _, removed, err := UninstallManifest(false); err != nil || !removed {
 		t.Fatalf("uninstall: removed=%v err=%v", removed, err)
 	}
-	if _, removed, err := UninstallManifest(); err != nil || removed {
+	if _, removed, err := UninstallManifest(false); err != nil || removed {
 		t.Fatalf("uninstall idempotente: removed=%v err=%v", removed, err)
+	}
+}
+
+// Um manifest de outro host no caminho do LocalPass não é sobrescrito nem
+// apagado sem --force; com --force o usuário assume a substituição.
+func TestManifestForeignContentIsProtected(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(NativeHostDirEnv, dir)
+	path := filepath.Join(dir, HostName+".json")
+	foreign := []byte(`{"name":"com.outro.vendor.host","description":"outro","path":"/usr/local/bin/outro","type":"stdio","allowed_origins":["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]}`)
+	if err := os.WriteFile(path, foreign, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := InspectManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Exists || state.Owned {
+		t.Fatalf("manifest alheio mal classificado: %+v", state)
+	}
+
+	m, err := BuildManifest("/tmp/localpass-nmh", DefaultExtensionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallManifest(m, false); !errors.Is(err, ErrForeignManifest) {
+		t.Fatalf("install deveria recusar manifest alheio: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, foreign) {
+		t.Fatalf("install sem --force alterou o manifest alheio: %v %q", err, got)
+	}
+	if _, _, err := UninstallManifest(false); !errors.Is(err, ErrForeignManifest) {
+		t.Fatalf("uninstall deveria recusar manifest alheio: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, foreign) {
+		t.Fatalf("uninstall sem --force removeu o manifest alheio: %v", err)
+	}
+
+	if _, err := InstallManifest(m, true); err != nil {
+		t.Fatalf("install --force deveria substituir: %v", err)
+	}
+	if _, removed, err := UninstallManifest(true); err != nil || !removed {
+		t.Fatalf("uninstall --force: removed=%v err=%v", removed, err)
 	}
 }

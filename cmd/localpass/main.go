@@ -41,10 +41,14 @@ func main() {
 			runServer(os.Args[2:])
 			return
 		case "install-native-host":
-			installNativeHost(os.Args[2:], false)
+			if err := installNativeHost(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
 			return
 		case "uninstall-native-host":
-			installNativeHost(os.Args[2:], true)
+			if err := uninstallNativeHost(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
 			return
 		case "help", "-h", "--help":
 			printHelp()
@@ -106,6 +110,8 @@ Uso:
   localpass boot status  Mostra se o boot está ativo
   localpass install-native-host    Instala o host do Chrome (Native Messaging)
   localpass uninstall-native-host  Remove o host do Chrome
+      --dry-run                    Mostra o que seria feito, sem gravar/apagar
+      --force                      Assume a substituição/remoção de manifest alheio
 
 No app: Ferramentas → Iniciar com o sistema
 
@@ -222,26 +228,16 @@ func serveHTTP(addr string, handler http.Handler, openBrowserFn func(string)) er
 	return nil
 }
 
-// installNativeHost escreve (ou remove) o manifest de Native Messaging do
-// Chrome em ~/Library/Application Support/Google/Chrome/NativeMessagingHosts.
-func installNativeHost(args []string, uninstall bool) {
-	fs := flag.NewFlagSet("install-native-host", flag.ExitOnError)
+// installNativeHost escreve o manifest de Native Messaging do Chrome em
+// ~/Library/Application Support/Google/Chrome/NativeMessagingHosts.
+func installNativeHost(args []string) error {
+	fs := flag.NewFlagSet("install-native-host", flag.ContinueOnError)
 	dryRun := fs.Bool("dry-run", false, "mostra o manifest e o caminho sem gravar")
+	force := fs.Bool("force", false, "substitui um manifest existente que não seja do LocalPass")
 	nmhPath := fs.String("nmh-path", "", "caminho explícito do binário localpass-nmh")
 	extensionID := fs.String("extension-id", "", "ID fixo da extensão (padrão: ID embutido)")
-	_ = fs.Parse(args)
-
-	if uninstall {
-		path, removed, err := nativehost.UninstallManifest()
-		if err != nil {
-			log.Fatal(err)
-		}
-		if removed {
-			fmt.Println("Host nativo removido:", path)
-		} else {
-			fmt.Println("Host nativo não estava instalado:", path)
-		}
-		return
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
 
 	id := strings.TrimSpace(*extensionID)
@@ -256,7 +252,7 @@ func installNativeHost(args []string, uninstall bool) {
 		id = nativehost.DefaultExtensionID
 	}
 	if !nativehost.ValidateExtensionID(id) {
-		log.Fatalf("ID de extensão inválido: %q", id)
+		return fmt.Errorf("ID de extensão inválido: %q", id)
 	}
 
 	resolved := strings.TrimSpace(*nmhPath)
@@ -264,31 +260,79 @@ func installNativeHost(args []string, uninstall bool) {
 		var err error
 		resolved, err = nativehost.ResolveNMHPath()
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 	manifest, err := nativehost.BuildManifest(resolved, id)
 	if err != nil {
-		log.Fatal(err)
+		return err
+	}
+	state, err := nativehost.InspectManifest()
+	if err != nil {
+		return err
+	}
+	if state.Exists && !state.Owned && !*force {
+		return fmt.Errorf("%w: %s (use --force para substituir)", nativehost.ErrForeignManifest, state.Path)
 	}
 	raw, err := nativehost.MarshalManifest(manifest)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	manifestPath, _ := nativehost.ManifestPath()
 	if *dryRun {
-		fmt.Println("Manifest (dry-run), alvo:", manifestPath)
+		fmt.Println("Manifest (dry-run), alvo:", state.Path)
+		if state.Exists && state.Owned {
+			fmt.Println("Substituiria o manifest do LocalPass existente.")
+		}
 		fmt.Print(string(raw))
-		return
+		return nil
 	}
-	path, err := nativehost.InstallManifest(manifest)
+	path, err := nativehost.InstallManifest(manifest, *force)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Host nativo instalado:", path)
 	fmt.Println("Extensão permitida: chrome-extension://" + id + "/")
 	fmt.Println("Binário NMH:", manifest.Path)
 	fmt.Println("Recarregue a extensão no Chrome (chrome://extensions) e pareie de novo.")
+	return nil
+}
+
+// uninstallNativeHost remove o manifest, nunca no dry-run e nunca um arquivo
+// que não seja do LocalPass (salvo --force).
+func uninstallNativeHost(args []string) error {
+	fs := flag.NewFlagSet("uninstall-native-host", flag.ContinueOnError)
+	dryRun := fs.Bool("dry-run", false, "mostra o que seria removido sem apagar nada")
+	force := fs.Bool("force", false, "remove um manifest existente que não seja do LocalPass")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	state, err := nativehost.InspectManifest()
+	if err != nil {
+		return err
+	}
+	if !state.Exists {
+		fmt.Println("Host nativo não estava instalado:", state.Path)
+		return nil
+	}
+	if !state.Owned && !*force {
+		return fmt.Errorf("%w: %s (use --force para remover)", nativehost.ErrForeignManifest, state.Path)
+	}
+	if *dryRun {
+		fmt.Println("Removeria o host nativo (dry-run):", state.Path)
+		fmt.Println("Nada foi apagado.")
+		return nil
+	}
+	path, removed, err := nativehost.UninstallManifest(*force)
+	if err != nil {
+		return err
+	}
+	if removed {
+		fmt.Println("Host nativo removido:", path)
+	} else {
+		fmt.Println("Host nativo não estava instalado:", path)
+	}
+	return nil
 }
 
 func isLoopbackAddr(addr string) bool {

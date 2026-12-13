@@ -102,16 +102,59 @@ func ManifestPath() (string, error) {
 	return filepath.Join(dir, HostName+".json"), nil
 }
 
-// InstallManifest grava o manifest de forma atômica e idempotente.
-func InstallManifest(manifest HostManifest) (string, error) {
+// ErrForeignManifest indica que já existe um manifest de Native Messaging no
+// caminho do LocalPass que não foi escrito pelo LocalPass. Sem --force, nem
+// install nem uninstall tocam nele.
+var ErrForeignManifest = errors.New("manifest de Native Messaging existente não pertence ao LocalPass")
+
+// ManifestState descreve o arquivo existente antes de instalar/remover.
+type ManifestState struct {
+	Path     string
+	Exists   bool
+	Owned    bool
+	Manifest *HostManifest
+}
+
+// InspectManifest lê (sem modificar) o manifest do host no caminho do Chrome e
+// diz se ele pertence ao LocalPass. JSON inválido conta como alheio.
+func InspectManifest() (ManifestState, error) {
 	path, err := ManifestPath()
 	if err != nil {
+		return ManifestState{}, err
+	}
+	state := ManifestState{Path: path}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return state, nil
+		}
+		return state, err
+	}
+	state.Exists = true
+	var m HostManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return state, nil
+	}
+	state.Manifest = &m
+	state.Owned = m.Name == HostName
+	return state, nil
+}
+
+// InstallManifest grava o manifest de forma atômica e idempotente. Sem force,
+// um manifest existente que não seja do LocalPass é recusado intacto.
+func InstallManifest(manifest HostManifest, force bool) (string, error) {
+	state, err := InspectManifest()
+	if err != nil {
 		return "", err
+	}
+	if state.Exists && !state.Owned && !force {
+		return state.Path, fmt.Errorf("%w: %s (use --force para substituir)", ErrForeignManifest, state.Path)
 	}
 	raw, err := MarshalManifest(manifest)
 	if err != nil {
 		return "", err
 	}
+	path := state.Path
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", err
 	}
@@ -139,11 +182,18 @@ func InstallManifest(manifest HostManifest) (string, error) {
 }
 
 // UninstallManifest remove o manifest. Devolve removed=false quando ele não
-// existia (uninstall idempotente).
-func UninstallManifest() (path string, removed bool, err error) {
-	path, err = ManifestPath()
+// existia (uninstall idempotente). Sem force, só apaga manifest do LocalPass.
+func UninstallManifest(force bool) (path string, removed bool, err error) {
+	state, err := InspectManifest()
 	if err != nil {
 		return "", false, err
+	}
+	path = state.Path
+	if !state.Exists {
+		return path, false, nil
+	}
+	if !state.Owned && !force {
+		return path, false, fmt.Errorf("%w: %s (use --force para remover)", ErrForeignManifest, path)
 	}
 	if err := os.Remove(path); err != nil {
 		if os.IsNotExist(err) {
