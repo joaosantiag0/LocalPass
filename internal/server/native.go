@@ -456,6 +456,7 @@ func (s *Server) nativeFillRequest(sess *nativeSession, env nativehost.Envelope)
 		return nativeErr(env.ID, env.Type, "rate_limited", "muitos grants ativos; aguarde alguns segundos")
 	}
 	s.fillGrants[grantID] = &fillGrant{
+		DeviceID:     sess.deviceID,
 		Origin:       origin,
 		TabID:        req.TabID,
 		FrameID:      req.FrameID,
@@ -521,6 +522,13 @@ func (s *Server) nativeFillRedeem(sess *nativeSession, env nativehost.Envelope) 
 		s.fillMu.Unlock()
 		s.audit("extension", "fill.binding_denied", origin, grant.ItemID, grant.AccountIndex, "")
 		return nativeErr(env.ID, env.Type, "forbidden", "grant não pertence a esta origem/aba/frame")
+	}
+	// O grant é do dispositivo autenticado que o pediu. Outro navegador pareado
+	// (mesmo usuário, outro DeviceID) não resgata o segredo.
+	if grant.DeviceID == "" || grant.DeviceID != sess.deviceID {
+		s.fillMu.Unlock()
+		s.audit("extension", "fill.device_denied", origin, grant.ItemID, grant.AccountIndex, "")
+		return nativeErr(env.ID, env.Type, "forbidden", "grant não pertence a este dispositivo")
 	}
 	// Uso único: consome antes de entregar o segredo.
 	delete(s.fillGrants, req.GrantID)

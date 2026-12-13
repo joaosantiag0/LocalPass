@@ -29,6 +29,9 @@ type extensionCredential struct {
 }
 
 type fillGrant struct {
+	// DeviceID vincula o grant ao dispositivo autenticado que o pediu: outro
+	// navegador pareado não pode resgatar o segredo mesmo com o grantId.
+	DeviceID     string
 	Origin       string
 	TabID        int
 	FrameID      int

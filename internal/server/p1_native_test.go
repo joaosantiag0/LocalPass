@@ -157,6 +157,39 @@ func TestNativePairLostToRevokeGeneration(t *testing.T) {
 	}
 }
 
+// Grant emitido para um dispositivo não pode ser resgatado por outro
+// navegador pareado (mesmo cofre, outro DeviceID).
+func TestNativeFillGrantBoundToDevice(t *testing.T) {
+	env := newTestEnv(t)
+	env.createSite("example.com", "https://example.com", "user", "pw-secreto", "", "")
+	owner, _ := env.authedNative(t)
+	other, _ := env.authedNative(t)
+
+	creds := credsFrom(t, owner.callOK("match", map[string]interface{}{"origin": "https://example.com"}))
+	fill := owner.callOK("fill.request", map[string]interface{}{
+		"itemId": creds[0].ItemID, "origin": "https://example.com", "tabId": 3, "frameId": 0,
+	})
+	grantID, _ := fill["grantId"].(string)
+	if grantID == "" {
+		t.Fatalf("fill sem grantId: %+v", fill)
+	}
+
+	resp := other.callErr("fill.redeem", map[string]interface{}{
+		"grantId": grantID, "origin": "https://example.com", "tabId": 3, "frameId": 0,
+	})
+	if resp.Code != "forbidden" {
+		t.Fatalf("grant de outro dispositivo: esperava forbidden, obteve %q", resp.Code)
+	}
+
+	// A tentativa negada não consome o grant: o dono ainda resgata uma vez.
+	secret := owner.callOK("fill.redeem", map[string]interface{}{
+		"grantId": grantID, "origin": "https://example.com", "tabId": 3, "frameId": 0,
+	})
+	if secret["password"] != "pw-secreto" {
+		t.Fatalf("dono não conseguiu resgatar o próprio grant: %+v", secret)
+	}
+}
+
 // Grant emitido antes de um lock/revogação não vale depois (geração).
 func TestNativeFillGrantStaleGeneration(t *testing.T) {
 	env := newTestEnv(t)
@@ -168,7 +201,7 @@ func TestNativeFillGrantStaleGeneration(t *testing.T) {
 	grantID := "grant-de-teste"
 	env.srv.fillMu.Lock()
 	env.srv.fillGrants[grantID] = &fillGrant{
-		Origin: "https://example.com", TabID: 1, FrameID: 0,
+		DeviceID: "device-expirado", Origin: "https://example.com", TabID: 1, FrameID: 0,
 		ItemID: creds[0].ItemID, Gen: oldGen,
 		ExpiresAt: time.Now().Add(time.Minute),
 	}
