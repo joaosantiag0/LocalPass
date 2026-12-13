@@ -166,20 +166,43 @@ func DefaultSocketPath() (string, error) {
 	return filepath.Join(home, ".localpass", "localpass.sock"), nil
 }
 
-// EnsurePrivateDir cria o diretório com 0700 (sem afrouxar um existente).
+// EnsurePrivateDir garante um diretório 0700 para o socket. Só aperta as
+// permissões do diretório quando ele é criado aqui: um pai compartilhado que já
+// existia (ex.: /tmp, ~/Downloads, ~/.localpass de outra instalação) nunca é
+// chmodado às escondidas — nesse caso o erro pede um diretório privado. O
+// MkdirAll já cria com 0700; o Stat final confirma, sem afrouxar nem apertar
+// nada que não seja nosso.
 func EnsurePrivateDir(dir string) error {
+	info, err := os.Stat(dir)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return fmt.Errorf("%s não é um diretório", dir)
+		}
+		if perm := info.Mode().Perm(); perm&0077 != 0 {
+			return fmt.Errorf(
+				"%s já existe com permissões %o e não foi criado pelo LocalPass; recusei alterar um diretório compartilhado. Use um diretório privado (ex.: ~/.localpass) ou rode `chmod 700 %s`",
+				dir, perm, dir,
+			)
+		}
+		return nil
+	case !os.IsNotExist(err):
+		return err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	info, err := os.Stat(dir)
+	info, err = os.Stat(dir)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("%s não é um diretório", dir)
 	}
-	if info.Mode().Perm()&0077 != 0 {
-		return os.Chmod(dir, 0700)
+	// Se outra instância criou o diretório entre o Stat e o MkdirAll, ele pode
+	// ter vindo com permissões largas: falha em vez de chmodar o diretório dela.
+	if perm := info.Mode().Perm(); perm&0077 != 0 {
+		return fmt.Errorf("%s foi criado concorrentemente com permissões %o; não vou alterar um diretório que não criei", dir, perm)
 	}
 	return nil
 }

@@ -59,6 +59,62 @@ func TestManifestKeyDerivesFixedExtensionID(t *testing.T) {
 	}
 }
 
+func TestEnsurePrivateDirOnlyTightensWhatItCreates(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Diretório novo dentro de um pai compartilhado: é criado 0700 e o pai não
+	// é tocado.
+	fresh := filepath.Join(parent, "localpass")
+	if err := EnsurePrivateDir(fresh); err != nil {
+		t.Fatalf("diretório novo deveria ser criado: %v", err)
+	}
+	info, err := os.Stat(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0700 {
+		t.Fatalf("diretório criado deveria ser 0700, está %o", perm)
+	}
+	pinfo, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := pinfo.Mode().Perm(); perm != 0755 {
+		t.Fatalf("pai compartilhado não deveria mudar de permissão: %o", perm)
+	}
+
+	// Diretório existente e largo (ex.: /tmp): erro claro e nenhum chmod.
+	shared := filepath.Join(parent, "shared")
+	if err := os.Mkdir(shared, 0755); err != nil {
+		t.Fatal(err)
+	}
+	err = EnsurePrivateDir(shared)
+	if err == nil {
+		t.Fatal("diretório existente 0755 deveria ser recusado")
+	}
+	if !strings.Contains(err.Error(), "já existe com permissões") {
+		t.Fatalf("erro deveria explicar o diretório compartilhado: %v", err)
+	}
+	sinfo, err := os.Stat(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := sinfo.Mode().Perm(); perm != 0755 {
+		t.Fatalf("EnsurePrivateDir não pode chmodar diretório alheio: %o", perm)
+	}
+
+	// Diretório existente já privado continua válido.
+	if err := os.Chmod(shared, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDir(shared); err != nil {
+		t.Fatalf("diretório 0700 deveria ser aceito: %v", err)
+	}
+}
+
 func TestInstallAndUninstallManifestIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(NativeHostDirEnv, dir)
