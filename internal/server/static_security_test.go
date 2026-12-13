@@ -51,6 +51,7 @@ func TestP0ExtensionStaticHasNoVaultAccessOrPageSecrets(t *testing.T) {
 	popup := readFile(t, "../../extension/popup.js")
 	api := readFile(t, "../../extension/api.js")
 	native := readFile(t, "../../extension/native.js")
+	devicekey := readFile(t, "../../extension/devicekey.js")
 
 	for name, src := range map[string]string{
 		"content.js":    content,
@@ -58,6 +59,7 @@ func TestP0ExtensionStaticHasNoVaultAccessOrPageSecrets(t *testing.T) {
 		"popup.js":      popup,
 		"api.js":        api,
 		"native.js":     native,
+		"devicekey.js":  devicekey,
 	} {
 		if strings.Contains(src, "/api/") {
 			t.Fatalf("%s não pode falar HTTP com /api", name)
@@ -108,6 +110,65 @@ func TestP1ShowAuthClosesDevicesModalAndClearsList(t *testing.T) {
 	}
 	if !strings.Contains(body, `$("devices-list").innerHTML = ""`) {
 		t.Fatal("showAuth deveria limpar #devices-list")
+	}
+}
+
+func TestP1PairUnpairRoutedThroughServiceWorkerAndSessionReset(t *testing.T) {
+	options := readFile(t, "../../extension/options.js")
+	optionsHTML := readFile(t, "../../extension/options.html")
+	popupHTML := readFile(t, "../../extension/popup.html")
+	background := readFile(t, "../../extension/background.js")
+	native := readFile(t, "../../extension/native.js")
+
+	// As opções não abrem a porta nativa: parear/desparear vai pelo worker.
+	if strings.Contains(options, "lpNativePair") || strings.Contains(options, "lpNativeUnpair") {
+		t.Fatal("options.js não pode chamar o cliente nativo direto (split-brain com o service worker)")
+	}
+	if !strings.Contains(options, `type: "pair"`) || !strings.Contains(options, `type: "unpair"`) {
+		t.Fatal("options.js deveria rotear pair/unpair por chrome.runtime.sendMessage")
+	}
+	if !strings.Contains(options, "chrome.runtime.sendMessage") {
+		t.Fatal("options.js deveria falar com o service worker")
+	}
+	// Só o worker importa o cliente nativo; páginas auxiliares não.
+	if strings.Contains(optionsHTML, "native.js") || strings.Contains(popupHTML, "native.js") {
+		t.Fatal("options/popup não devem carregar native.js; a sessão é do service worker")
+	}
+	if !strings.Contains(background, `importScripts("api.js", "devicekey.js", "native.js")`) {
+		t.Fatal("background deveria importar devicekey.js e native.js")
+	}
+	// Mudança de pareamento no storage invalida a sessão autenticada na hora.
+	if !strings.Contains(native, "chrome.storage.onChanged") {
+		t.Fatal("native.js deveria observar mudanças de pareamento no storage")
+	}
+	if !strings.Contains(native, "lpResetNative(null") {
+		t.Fatal("native.js deveria derrubar a porta nativa quando o pareamento muda")
+	}
+	// O perfil não guarda mais segredo simétrico: só DeviceID/nome/origem/alg.
+	if strings.Contains(native, "lpDeviceSecret:") {
+		t.Fatal("native.js não pode gravar segredo simétrico no storage")
+	}
+	if !strings.Contains(native, "indexedDB") {
+		t.Fatal("chave privada deveria ser guardada no IndexedDB")
+	}
+}
+
+func TestP1DeviceKeyEd25519FirstWithP256Fallback(t *testing.T) {
+	devicekey := readFile(t, "../../extension/devicekey.js")
+	if !strings.Contains(devicekey, `{ name: ALG_ED25519 }, false`) {
+		t.Fatal("Ed25519 deveria ser gerado primeiro com extractable:false")
+	}
+	if strings.Index(devicekey, "ALG_ED25519") > strings.Index(devicekey, `namedCurve: "P-256"`) {
+		t.Fatal("Ed25519 deveria ser tentado antes do fallback P-256")
+	}
+	if !strings.Contains(devicekey, `{ name: "ECDSA", namedCurve: "P-256" }, false`) {
+		t.Fatal("fallback ECDSA P-256 deveria ser não-extraível")
+	}
+	if !strings.Contains(devicekey, "localpass-nmh-v2") {
+		t.Fatal("material assinado deveria ter a versão do protocolo")
+	}
+	if strings.Contains(devicekey, "exportKey(\"pkcs8\"") || strings.Contains(devicekey, "exportKey('pkcs8'") {
+		t.Fatal("a chave privada não pode ser exportada")
 	}
 }
 

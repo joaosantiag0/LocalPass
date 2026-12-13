@@ -5,22 +5,40 @@ ExtI18n.init((_effectiveLang, storedSetting) => {
   });
 });
 
+// Parear/desparear passa SEMPRE pelo service worker. A página de opções não
+// abre a porta nativa: assim a sessão autenticada é a mesma do popup, o
+// "esquecer pareamento" derruba a sessão na hora e não nasce um segundo
+// dispositivo órfão.
+async function lpSendBackground(msg) {
+  try {
+    return await chrome.runtime.sendMessage(msg);
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
 document.getElementById("pairBtn").onclick = async () => {
   const code = document.getElementById("pairCode").value.trim();
   const msg = document.getElementById("pairMsg");
   msg.textContent = "";
-  try {
-    await lpNativePair(code);
+  const res = await lpSendBackground({ type: "pair", code });
+  if (res?.ok) {
     document.getElementById("pairCode").value = "";
     msg.textContent = ExtI18n.t("pair.success");
-  } catch (e) {
-    msg.textContent = e.message || ExtI18n.t("pair.error");
+    return;
   }
+  msg.textContent = res?.error || ExtI18n.t("pair.error");
 };
 
 document.getElementById("unpairBtn").onclick = async () => {
-  await lpNativeUnpair();
-  document.getElementById("pairMsg").textContent = ExtI18n.t("options.unpaired");
+  const msg = document.getElementById("pairMsg");
+  const res = await lpSendBackground({ type: "unpair" });
+  if (!res?.ok) {
+    msg.textContent = res?.error || ExtI18n.t("pair.error");
+    return;
+  }
+  document.getElementById("pairCode").value = "";
+  msg.textContent = ExtI18n.t("options.unpaired");
 };
 
 document.getElementById("lang").addEventListener("change", (e) => {
