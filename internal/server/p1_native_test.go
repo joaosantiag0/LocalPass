@@ -100,10 +100,20 @@ func TestNativeRevokeOneKeepsOthers(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("revoke: %d %s", w.Code, w.Body.String())
 	}
+	if _, err := env.vault.GetDevice(id1); err != vault.ErrDeviceNotFound {
+		t.Fatalf("revogar deveria apagar a linha do dispositivo: %v", err)
+	}
 	if resp := c1.callErr("match", map[string]interface{}{"origin": "https://example.com"}); resp.Code != "device_revoked" {
 		t.Fatalf("dispositivo revogado ainda age: %q", resp.Code)
 	}
 	c2.callOK("match", map[string]interface{}{"origin": "https://example.com"})
+	devices, err := env.vault.ListDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 {
+		t.Fatalf("revogação deveria deixar só o outro dispositivo: %+v", devices)
+	}
 }
 
 // Lock durante o unlock em voo não pode deixar o cofre aberto.
