@@ -1,6 +1,6 @@
 // Service worker da extensão: metadados, badge e preenchimento mediado pelo
 // popup, tudo pelo Native Messaging host. Nenhum fetch, nenhum token.
-importScripts("api.js", "native.js");
+importScripts("api.js", "devicekey.js", "native.js");
 
 lpMigrateLegacy().catch(() => {});
 
@@ -263,7 +263,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             ok: false,
             locked: errorCode(e) === "locked",
             unauthorized: errorCode(e) === "unauthorized",
-            notPaired: errorCode(e) === "not_paired" || errorCode(e) === "device_revoked",
+            notPaired:
+              errorCode(e) === "not_paired" ||
+              errorCode(e) === "device_revoked" ||
+              errorCode(e) === "device_expired",
             offline: errorCode(e) === "app_offline",
             code: errorCode(e),
             error: e.message || "falha ao consultar",

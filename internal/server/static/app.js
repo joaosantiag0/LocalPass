@@ -1640,7 +1640,11 @@ async function refreshDevicesList() {
     const used = device.lastUsedAt
       ? new Date(device.lastUsedAt).toLocaleString()
       : I18n.t("devices.never");
-    meta.textContent = `${I18n.t("devices.created")}: ${created} · ${I18n.t("devices.last_used")}: ${used}`;
+    const expires = device.expiresAt
+      ? new Date(device.expiresAt).toLocaleDateString()
+      : "—";
+    const expiredLabel = device.expired ? ` (${I18n.t("devices.expired")})` : "";
+    meta.textContent = `${I18n.t("devices.created")}: ${created} · ${I18n.t("devices.last_used")}: ${used} · ${I18n.t("devices.expires")}: ${expires}${expiredLabel}`;
     info.appendChild(name);
     info.appendChild(meta);
     const btn = document.createElement("button");

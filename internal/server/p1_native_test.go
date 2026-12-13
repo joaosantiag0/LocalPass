@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joaosantiago/localpass/internal/nativehost"
+	"github.com/joaosantiago/localpass/internal/vault"
 )
 
 func TestNativeSocketPermissionsAndStaleSocket(t *testing.T) {
@@ -144,7 +145,10 @@ func TestNativePairLostToRevokeGeneration(t *testing.T) {
 	env.srv.testHookMu.Unlock()
 
 	c.hello("")
-	resp := c.callErr("pair", map[string]string{"code": codeRes.Code})
+	key := newTestDeviceKey(t)
+	resp := c.callErr("pair", map[string]interface{}{
+		"code": codeRes.Code, "alg": key.Alg, "publicKey": key.PublicKey,
+	})
 	if resp.Code != "stale" {
 		t.Fatalf("esperava stale, obteve %q", resp.Code)
 	}
@@ -154,6 +158,111 @@ func TestNativePairLostToRevokeGeneration(t *testing.T) {
 	}
 	if len(devices) != 0 {
 		t.Fatalf("pareamento perdedor ressuscitou dispositivo: %+v", devices)
+	}
+}
+
+// Assinatura de uma sessão não vale em outra: o nonce é por sessão e o
+// material assinado inclui a versão do protocolo. O teste usa o socket real,
+// não só a verificação unitária.
+func TestNativeAuthCrossSessionReplayDenied(t *testing.T) {
+	env := newTestEnv(t)
+	c1 := env.startNative(t)
+	id, key := env.pairDevice(t, c1)
+
+	hello1 := c1.hello(id)
+	nonce1, _ := hello1["nonce"].(string)
+	sig1 := key.sign(nonce1)
+	c1.callOK("auth", map[string]interface{}{
+		"deviceId": id, "nonce": nonce1, "signature": sig1,
+	})
+
+	// Sessão 2 recebe outro nonce. Reenviar o nonce/assinatura da sessão 1 é
+	// recusado antes de qualquer verificação de assinatura.
+	c2 := env.startNative(t)
+	c2.hello(id)
+	if resp := c2.callErr("auth", map[string]interface{}{
+		"deviceId": id, "nonce": nonce1, "signature": sig1,
+	}); resp.Code != "nonce_invalid" {
+		t.Fatalf("replay do nonce entre sessões: esperava nonce_invalid, obteve %q", resp.Code)
+	}
+
+	// Sessão 3: nonce novo, mas assinatura do nonce antigo -> unauthorized.
+	c3 := env.startNative(t)
+	hello3 := c3.hello(id)
+	nonce3, _ := hello3["nonce"].(string)
+	if resp := c3.callErr("auth", map[string]interface{}{
+		"deviceId": id, "nonce": nonce3, "signature": sig1,
+	}); resp.Code != "unauthorized" {
+		t.Fatalf("assinatura de outro nonce: esperava unauthorized, obteve %q", resp.Code)
+	}
+}
+
+// Dispositivo sem uso por DeviceMaxIdle expira: hello diz não pareado, auth
+// nega com device_expired e uma sessão já aberta cai na checagem seguinte.
+func TestNativeDeviceExpiryRequiresRepair(t *testing.T) {
+	env := newTestEnv(t)
+	key := newTestDeviceKey(t)
+	old := time.Now().Add(-vault.DeviceMaxIdle - time.Hour)
+	if err := env.vault.CreateDevice(&vault.Device{
+		ID: "dev-expirado", Origin: testOriginA, Name: "Chrome antigo",
+		Alg: key.Alg, PublicKey: key.PublicKey, CreatedAt: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c := env.startNative(t)
+	hello := c.hello("dev-expirado")
+	if paired, _ := hello["paired"].(bool); paired {
+		t.Fatal("hello não pode dizer que dispositivo expirado está pareado")
+	}
+	nonce, _ := hello["nonce"].(string)
+	if resp := c.callErr("auth", map[string]interface{}{
+		"deviceId": "dev-expirado", "nonce": nonce, "signature": key.sign(nonce),
+	}); resp.Code != "device_expired" {
+		t.Fatalf("auth expirado: esperava device_expired, obteve %q", resp.Code)
+	}
+
+	// Sessão válida que envelhece depois do auth também é derrubada.
+	c2, id := env.authedNative(t)
+	if err := env.vault.TouchDevice(id, old); err != nil {
+		t.Fatal(err)
+	}
+	if resp := c2.callErr("match", map[string]interface{}{"origin": "https://example.com"}); resp.Code != "device_expired" {
+		t.Fatalf("sessão aberta de dispositivo expirado: esperava device_expired, obteve %q", resp.Code)
+	}
+}
+
+// Re-parear o mesmo navegador remove o dispositivo anterior: não fica um
+// segundo dispositivo órfão no dashboard.
+func TestNativeRepairReplacesPreviousDevice(t *testing.T) {
+	env := newTestEnv(t)
+	c := env.startNative(t)
+	firstID, _ := env.pairDevice(t, c)
+
+	w := env.do("POST", "/api/devices/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
+	var codeRes struct {
+		Code string `json:"code"`
+	}
+	decodeJSON(t, w, &codeRes)
+	key := newTestDeviceKey(t)
+	c.hello(firstID)
+	res := c.callOK("pair", map[string]interface{}{
+		"code": codeRes.Code, "name": "Chrome de teste", "alg": key.Alg,
+		"publicKey": key.PublicKey, "previousDeviceId": firstID,
+	})
+	secondID, _ := res["deviceId"].(string)
+	if secondID == "" || secondID == firstID {
+		t.Fatalf("re-pareamento deveria gerar um novo DeviceID: %+v", res)
+	}
+	if _, err := env.vault.GetDevice(firstID); err != vault.ErrDeviceNotFound {
+		t.Fatalf("dispositivo anterior deveria ter sido apagado: %v", err)
+	}
+	devices, err := env.vault.ListDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].ID != secondID {
+		t.Fatalf("deveria existir só o dispositivo novo: %+v", devices)
 	}
 }
 
@@ -230,15 +339,24 @@ func TestNativeDevicesListMetadataOnly(t *testing.T) {
 	var devices []struct {
 		ID         string `json:"id"`
 		Name       string `json:"name"`
+		Alg        string `json:"alg"`
 		CreatedAt  string `json:"createdAt"`
 		LastUsedAt string `json:"lastUsedAt"`
+		ExpiresAt  string `json:"expiresAt"`
+		Expired    bool   `json:"expired"`
 	}
 	decodeJSON(t, w, &devices)
 	if len(devices) != 1 || devices[0].ID != id || devices[0].Name != "Chrome de teste" {
 		t.Fatalf("dispositivos inesperados: %+v", devices)
 	}
-	if devices[0].CreatedAt == "" || devices[0].LastUsedAt == "" {
-		t.Fatalf("faltou data de criação/último uso: %+v", devices[0])
+	if devices[0].CreatedAt == "" || devices[0].LastUsedAt == "" || devices[0].ExpiresAt == "" {
+		t.Fatalf("faltou data de criação/último uso/expiração: %+v", devices[0])
+	}
+	if devices[0].Alg != nativehost.AlgEd25519 || devices[0].Expired {
+		t.Fatalf("metadados do dispositivo inesperados: %+v", devices[0])
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte("publicKey")) || bytes.Contains(w.Body.Bytes(), []byte("public_key")) {
+		t.Fatalf("lista não pode expor a chave pública: %s", w.Body.String())
 	}
 	_ = c
 }

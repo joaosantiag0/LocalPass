@@ -185,7 +185,7 @@ async function fillCredential(cred) {
     alert(ExtI18n.t("err.no_fields"));
   } else if (code === "app_offline") {
     showOffline(msg || ExtI18n.t("offline.hint"));
-  } else if (code === "device_revoked" || code === "not_paired") {
+  } else if (code === "device_revoked" || code === "device_expired" || code === "not_paired") {
     showView("pair");
   } else if (code === "locked") {
     showView("locked");

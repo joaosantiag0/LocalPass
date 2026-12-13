@@ -1,4 +1,4 @@
-# Extensão Chrome — LocalPass (0.3.x, Native Messaging)
+# Extensão Chrome — LocalPass (0.4.x, Native Messaging)
 
 ## O que a extensão faz
 
@@ -47,20 +47,49 @@ a pasta `extension/` sem compactação.
 Se mover/renomear os binários, rode `./dist/localpass install-native-host` de novo para
 apontar o manifest ao novo caminho do NMH.
 
-## Parear (primeira vez, após revogar ou trocar de máquina)
+## Parear (primeira vez, após revogar, expirar ou trocar de máquina)
 
 1. No dashboard, desbloqueie o cofre.
 2. **Ferramentas → Conectar extensão Chrome**. Aparece um **código de 8 dígitos**,
    válido por 2 minutos e de uso único.
-3. Clique no ícone do LocalPass → **Pair extension** → digite o código.
-4. O daemon cria uma **credencial por dispositivo/navegador** e a entrega uma única vez
-   pelo socket. A extensão guarda `deviceId` + segredo em `chrome.storage.local`.
-5. A partir daí cada sessão do host recebe um **nonce** e a extensão prova a credencial
-   com **HMAC-SHA256**; o segredo nunca volta a trafegar.
+3. Clique no ícone do LocalPass → **Pair extension** → digite o código (ou use a
+   página de opções; pair/unpair sempre passam pelo service worker).
+4. A extensão gera um par de chaves **Ed25519** com WebCrypto (`crypto.subtle`,
+   `extractable:false`) e envia **somente a chave pública** no `pair`. A chave
+   privada fica como `CryptoKey` não-extraível no **IndexedDB** da extensão
+   (store `localpass-device` → `keys` → `device-signing-key`); ela não é
+   exportável como bytes nem vai para `chrome.storage.local`.
+5. A partir daí cada sessão do host recebe um **nonce** (60 s, uma tentativa) e
+   a extensão assina `localpass-nmh-v2\n<nonce>`; o daemon verifica com a chave
+   pública. O servidor guarda **só a chave pública** — não existe segredo
+   simétrico de dispositivo no `vault.db`.
+
+**Algoritmo usado:** Ed25519 quando o WebCrypto do Chrome o expõe (Chrome 137+,
+Secure Curves). Em Chrome alvo sem Ed25519, a extensão cai automaticamente para
+**ECDSA P-256** e o dashboard mostra o algoritmo registrado. O harness abaixo
+prova a escolha e o fallback com o mesmo WebCrypto:
+
+```bash
+~/.bun/bin/bun run extension/test/devicekey.harness.js
+# primaryAlg: Ed25519, primaryPrivateExtractable: false,
+# fallbackAlg: ECDSA-P256, fallbackPrivateExtractable: false
+```
 
 **Vários navegadores/perfis:** cada um tem seu próprio dispositivo. No dashboard,
-**Ferramentas → Gerenciar navegadores pareados** lista nome, data de pareamento e último
-uso, e permite revogar **um** sem derrubar os outros. Revogar mata os grants da sessão.
+**Ferramentas → Gerenciar navegadores pareados** lista nome, algoritmo, data de
+pareamento, último uso e **data de expiração**, e permite revogar **um** sem
+derrubar os outros. Revogar **apaga a linha/chave** do dispositivo (não só
+marca) e mata os grants/sessões em voo. Um dispositivo sem uso por **90 dias
+expira** e exige um novo código de pareamento.
+
+**Esquecer pareamento:** na página de opções, o botão passa pelo service worker
+e fecha a porta nativa na hora; a sessão autenticada não continua viva até o
+worker morrer. Mudanças de pareamento no `chrome.storage.local` também resetam
+a sessão (`storage.onChanged`).
+
+> **Re-pareamento obrigatório ao subir da 0.3.0:** o protocolo v1 usava HMAC
+> simétrico. A migração do banco apaga todos os dispositivos antigos (e o
+> segredo HMAC) e a extensão apaga `lpDeviceSecret`; gere um novo código.
 
 ## Usar
 
@@ -87,7 +116,10 @@ Para editar, excluir ou ver notas, use **Editar no dashboard**.
   HTTPS e frame principal.
 - Pareamento: código de 8 dígitos gerado no dashboard **com step-up**, uso único;
   `allowed_origins` exato no manifest do host; `hello` recusa qualquer outra origem;
-  `auth` exige nonce de uso único + HMAC. Revogação é por dispositivo.
+  `auth` exige nonce de uso único e **assinatura Ed25519/ECDSA P-256** verificada com a
+  chave pública do dispositivo (o daemon nunca guarda segredo de dispositivo). Revogação
+  **apaga** a linha do dispositivo; 90 dias sem uso expiram e exigem re-parear; replay de
+  nonce/assinatura entre sessões é negado.
 - Lock/revogação incrementam uma **geração**: um `unlock`, `pair` ou grant em voo não
   ressuscita sessão/credencial.
 - Auto-lock: 15 min sem interação real; badge/match não renovam. Um salto de relógio
@@ -98,9 +130,12 @@ Para editar, excluir ou ver notas, use **Editar no dashboard**.
 
 - **E2E adicional:** não há camada HPKE/Noise entre extensão e daemon neste corte. O
   canal é o Native Messaging do Chrome + unix socket 0600 do mesmo usuário; o segredo
-  de preenchimento ainda atravessa esse canal local. A credencial de dispositivo não
-  trafega depois do pareamento (só HMAC). E2E completo fica para quando houver chave
-  de dispositivo no Keychain.
+  de preenchimento ainda atravessa esse canal local. A autenticação do dispositivo é
+  por assinatura com chave pública (Ed25519/P-256), e a chave privada não-extraível fica
+  no IndexedDB do perfil; E2E completo fica para quando houver chave no Keychain.
+- **Ed25519 no Chrome:** depende do WebCrypto Secure Curves (Chrome 137+). Em versões
+  anteriores a extensão registra e usa ECDSA P-256 como fallback; o daemon aceita os
+  dois algoritmos. Se o IndexedDB for limpo, o pareamento se perde e exige novo código.
 - **Touch ID:** fora deste corte (exige app assinado/cgo). O fallback é a senha mestra
   no popup.
 - **Outros navegadores/SO:** só macOS + Chrome. Firefox/Safari/Edge/Brave e Linux ficam
@@ -113,7 +148,8 @@ Para editar, excluir ou ver notas, use **Editar no dashboard**.
   O NMH tenta subir o daemon sozinho e registra o log em `~/.localpass/daemon.log`.
 - **"Host nativo não encontrado":** rode `./dist/localpass install-native-host` e
   recarregue a extensão. Confirme o ID `eciaacfdmnhnhacfloaejhoclgpfnakc`.
-- **Volta para Pair:** dispositivo revogado ou credencial apagada. Gere um novo código.
+- **Volta para Pair:** dispositivo revogado, expirado (90 dias sem uso) ou chave
+  apagada do IndexedDB. Gere um novo código de pareamento.
 - **"Cofre bloqueado":** desbloqueie no popup ou no dashboard.
 - **"Recarregue a página":** a aba foi aberta antes de instalar/atualizar a extensão.
 - **Preenchimento parcial:** a página não tinha campo de senha/OTP reconhecível; o popup

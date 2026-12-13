@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LocalPass",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Fill logins and 2FA from the local LocalPass vault via the native host (metadata-only, per-fill grant).",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApIRp/G9LiPU4/Ar+LY8rg9E59PUw/qebMTXT2iR2WuqNJpY/C90etXbFjeQFzhXvAWaGR10pJpDmkYbWK6HFpsRe0nkpdro3eJqOsPVouC0yxp4T6xo1kV+Zl0MxZFyAbbePp7j4sgOxXTrXIQY2uCRfIYoAlnifyuRbaKAdFgPJrFOeMG9Wb2kmdILad2b9X/hjSCrCiLCCMM5AjabR6s3JlNf6s4LKZ25OoXw8u4c+cF7Wt6kXopEPNf72HkbfeUNDjvZQn3M5CIo7Oo3ZCX+FBUx1Glk5nY+q0sHOQj2G1Agrt96y1QQjmL54yClIG3aKrpNI+nOPMVcyqnkRmQIDAQAB",
   "minimum_chrome_version": "116",

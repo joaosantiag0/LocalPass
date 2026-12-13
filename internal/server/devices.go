@@ -96,7 +96,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "não foi possível listar os dispositivos")
 		return
 	}
-	// Device.Secret tem json:"-" e nunca é serializado.
+	// Device.PublicKey tem json:"-" e nunca é serializado; o dashboard recebe
+	// nome, algoritmo, datas de criação/último uso e expiração.
 	writeJSON(w, http.StatusOK, devices)
 }
 
@@ -110,7 +111,7 @@ func (s *Server) handleDeviceByID(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		if err := s.vault.RevokeAllDevices(time.Now()); err != nil {
+		if err := s.vault.RevokeAllDevices(); err != nil {
 			writeErr(w, http.StatusInternalServerError, "não foi possível revogar os dispositivos; tente novamente")
 			return
 		}
@@ -129,7 +130,7 @@ func (s *Server) handleDeviceByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if err := s.vault.RevokeDevice(id, time.Now()); err != nil {
+	if err := s.vault.RevokeDevice(id); err != nil {
 		if errors.Is(err, vault.ErrDeviceNotFound) {
 			writeErr(w, http.StatusNotFound, "dispositivo não encontrado")
 			return

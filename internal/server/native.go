@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	nativeProtocolVersion = 1
+	nativeProtocolVersion = 2
 	nativeNonceTTL        = 60 * time.Second
 	nativeIdleTimeout     = 30 * time.Minute
 )
 
 // nativeSession é uma conexão do NMH. O hello fixa a origem; o auth troca o
-// nonce de uso único por uma prova HMAC do segredo do dispositivo.
+// nonce de uso único por uma assinatura do dispositivo (Ed25519/ECDSA P-256).
 type nativeSession struct {
 	origin     string
 	deviceID   string
@@ -177,7 +177,8 @@ func (s *Server) nativeHello(sess *nativeSession, env nativehost.Envelope) nativ
 
 	paired := false
 	if sess.deviceID != "" {
-		if d, err := s.vault.GetDevice(sess.deviceID); err == nil && !d.Revoked && d.Origin == origin {
+		if d, err := s.vault.GetDevice(sess.deviceID); err == nil &&
+			d.Origin == origin && d.PublicKey != "" && !d.IsExpired(time.Now()) {
 			paired = true
 		}
 	}
@@ -195,14 +196,15 @@ func (s *Server) nativeAuth(sess *nativeSession, env nativehost.Envelope) native
 		return nativeErr(env.ID, env.Type, "nonce_invalid", "desafio expirado ou já usado; reconecte")
 	}
 	var req struct {
-		DeviceID string `json:"deviceId"`
-		Nonce    string `json:"nonce"`
-		MAC      string `json:"mac"`
+		DeviceID  string `json:"deviceId"`
+		Nonce     string `json:"nonce"`
+		Signature string `json:"signature"`
 	}
 	if err := decodeNativeData(env, &req); err != nil {
 		return nativeErr(env.ID, env.Type, "bad_request", "JSON inválido")
 	}
-	// Cada nonce vale uma única tentativa, mesmo falha: evita oráculo de MAC.
+	// Cada nonce vale uma única tentativa, mesmo falha: evita oráculo de
+	// assinatura.
 	sess.nonceUsed = true
 	if subtle.ConstantTimeCompare([]byte(req.Nonce), []byte(sess.nonce)) != 1 {
 		s.audit("extension", "native.auth_nonce_denied", sess.origin, "", 0, "")
@@ -219,12 +221,16 @@ func (s *Server) nativeAuth(sess *nativeSession, env nativehost.Envelope) native
 	if err != nil {
 		return nativeErr(env.ID, env.Type, "not_paired", "dispositivo não pareado")
 	}
-	if device.Revoked || device.Origin != sess.origin {
+	if device.IsExpired(time.Now()) {
+		s.audit("extension", "native.auth_expired", sess.origin, "", 0, "device="+deviceID)
+		return nativeErr(env.ID, env.Type, "device_expired", "dispositivo expirado por falta de uso; pareie novamente")
+	}
+	if device.Origin != sess.origin || device.PublicKey == "" {
 		s.audit("extension", "native.auth_denied", sess.origin, "", 0, "device="+deviceID)
 		return nativeErr(env.ID, env.Type, "device_revoked", "dispositivo revogado ou de outra extensão")
 	}
-	if !nativehost.VerifyMAC(device.Secret, sess.nonce, req.MAC) {
-		s.audit("extension", "native.auth_bad_mac", sess.origin, "", 0, "device="+deviceID)
+	if !nativehost.VerifySignature(device.Alg, device.PublicKey, sess.nonce, req.Signature) {
+		s.audit("extension", "native.auth_bad_signature", sess.origin, "", 0, "device="+deviceID)
 		return nativeErr(env.ID, env.Type, "unauthorized", "prova de pareamento inválida")
 	}
 	sess.deviceID = deviceID
@@ -240,17 +246,22 @@ func (s *Server) nativeAuth(sess *nativeSession, env nativehost.Envelope) native
 }
 
 // requireNativeAuth confirma que a sessão está autenticada e que o dispositivo
-// continua ativo. A checagem no banco mata sessões de um dispositivo revogado
-// mesmo que o socket já estivesse aberto.
+// continua ativo e dentro do prazo. A checagem no banco mata sessões de um
+// dispositivo revogado/expirado mesmo que o socket já estivesse aberto.
 func (s *Server) requireNativeAuth(sess *nativeSession, env nativehost.Envelope) *nativehost.Envelope {
 	if !sess.authed || sess.deviceID == "" {
 		resp := nativeErr(env.ID, env.Type, "unauthorized", "sessão não autenticada")
 		return &resp
 	}
 	device, err := s.vault.GetDevice(sess.deviceID)
-	if err != nil || device.Revoked || device.Origin != sess.origin {
+	if err != nil || device.Origin != sess.origin || device.PublicKey == "" {
 		sess.authed = false
 		resp := nativeErr(env.ID, env.Type, "device_revoked", "dispositivo revogado; pareie novamente")
+		return &resp
+	}
+	if device.IsExpired(time.Now()) {
+		sess.authed = false
+		resp := nativeErr(env.ID, env.Type, "device_expired", "dispositivo expirado por falta de uso; pareie novamente")
 		return &resp
 	}
 	return nil
@@ -262,11 +273,23 @@ func (s *Server) nativePair(sess *nativeSession, env nativehost.Envelope) native
 		return nativeErr(env.ID, env.Type, "forbidden_origin", "origem da extensão não permitida")
 	}
 	var req struct {
-		Code string `json:"code"`
-		Name string `json:"name"`
+		Code             string `json:"code"`
+		Name             string `json:"name"`
+		Alg              string `json:"alg"`
+		PublicKey        string `json:"publicKey"`
+		PreviousDeviceID string `json:"previousDeviceId"`
 	}
 	if err := decodeNativeData(env, &req); err != nil {
 		return nativeErr(env.ID, env.Type, "bad_request", "JSON inválido")
+	}
+	// A chave é validada antes de consumir o código: um pareamento malformado
+	// não queima o código de uso único.
+	alg := nativehost.NormalizeDeviceAlgorithm(req.Alg)
+	if alg == "" {
+		return nativeErr(env.ID, env.Type, "bad_request", "algoritmo de chave do dispositivo não suportado")
+	}
+	if err := nativehost.ValidateDevicePublicKey(alg, req.PublicKey); err != nil {
+		return nativeErr(env.ID, env.Type, "bad_request", "chave pública do dispositivo inválida")
 	}
 	gen := s.currentAuthGen()
 	if !s.consumePairCode(req.Code) {
@@ -280,15 +303,12 @@ func (s *Server) nativePair(sess *nativeSession, env nativehost.Envelope) native
 	if err != nil {
 		return nativeErr(env.ID, env.Type, "internal", "não foi possível gerar o dispositivo")
 	}
-	secret, err := nativehost.NewSecret()
-	if err != nil {
-		return nativeErr(env.ID, env.Type, "internal", "não foi possível gerar o segredo")
-	}
 	device := &vault.Device{
 		ID:        deviceID,
 		Origin:    sess.origin,
 		Name:      sanitizeDeviceName(req.Name),
-		Secret:    secret,
+		Alg:       alg,
+		PublicKey: strings.TrimSpace(req.PublicKey),
 		CreatedAt: time.Now(),
 	}
 	if err := s.vault.CreateDevice(device); err != nil {
@@ -301,15 +321,23 @@ func (s *Server) nativePair(sess *nativeSession, env nativehost.Envelope) native
 		_ = s.vault.DeleteDevice(deviceID)
 		return nativeErr(env.ID, env.Type, "stale", "lock/revogação durante o pareamento; gere um novo código")
 	}
+	// Re-pareamento do mesmo navegador: remove o dispositivo anterior para não
+	// deixar um segundo dispositivo órfão no dashboard.
+	if prev := strings.TrimSpace(req.PreviousDeviceID); prev != "" && prev != deviceID {
+		if old, err := s.vault.GetDevice(prev); err == nil && old.Origin == sess.origin {
+			_ = s.vault.DeleteDevice(prev)
+		}
+	}
 	sess.deviceID = deviceID
 	sess.authed = false
-	s.audit("extension", "native.pair", sess.origin, "", 0, "device="+deviceID)
+	s.audit("extension", "native.pair", sess.origin, "", 0, "device="+deviceID+" alg="+alg)
 	return nativeOK(env.ID, env.Type, map[string]interface{}{
-		"deviceId":     deviceID,
-		"deviceSecret": secret,
-		"origin":       sess.origin,
-		"name":         device.Name,
-		"createdAt":    device.CreatedAt.UTC().Format(time.RFC3339),
+		"deviceId":  deviceID,
+		"origin":    sess.origin,
+		"name":      device.Name,
+		"alg":       alg,
+		"protocol":  nativeProtocolVersion,
+		"createdAt": device.CreatedAt.UTC().Format(time.RFC3339),
 	})
 }
 

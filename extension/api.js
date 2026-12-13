@@ -8,6 +8,9 @@ const LP_LEGACY_KEYS = [
   "extToken",
   "extTokenExpires",
   "extOrigin",
+  // Credencial HMAC simétrica da 0.3.0 (protocolo v1). O esquema v2 usa
+  // assinatura; o segredo antigo é apagado no upgrade.
+  "lpDeviceSecret",
 ];
 
 // Upgrade 0.1.x/0.2.x: remove token principal, token escopado e base URL HTTP.

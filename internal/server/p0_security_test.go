@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joaosantiago/localpass/internal/nativehost"
 	"github.com/joaosantiago/localpass/internal/vault"
 )
 
@@ -25,28 +24,24 @@ func TestP1NativeIdentityNonceAndRevoke(t *testing.T) {
 		t.Fatalf("origem errada: esperava forbidden_origin, obteve %q (%s)", bad.Code, bad.Error)
 	}
 
-	id, secret := env.pairDevice(t, c)
+	id, key := env.pairDevice(t, c)
 	hello := c.hello(id)
 	nonce, _ := hello["nonce"].(string)
 	if nonce == "" {
 		t.Fatal("hello sem nonce")
 	}
 
-	// MAC inválido não autentica.
+	// Assinatura inválida não autentica.
 	if env := c.callErr("auth", map[string]interface{}{
-		"deviceId": id, "nonce": nonce, "mac": "00",
+		"deviceId": id, "nonce": nonce, "signature": "AAAA",
 	}); env.Code != "unauthorized" {
-		t.Fatalf("MAC inválido: esperava unauthorized, obteve %q", env.Code)
+		t.Fatalf("assinatura inválida: esperava unauthorized, obteve %q", env.Code)
 	}
 
-	// O mesmo nonce não pode ser reutilizado (segunda tentativa, mesmo com MAC
-	// correto, falha porque o desafio já foi consumido).
-	mac, err := nativehost.ChallengeMAC(secret, nonce)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// O mesmo nonce não pode ser reutilizado (segunda tentativa, mesmo com
+	// assinatura correta, falha porque o desafio já foi consumido).
 	replay := c.callErr("auth", map[string]interface{}{
-		"deviceId": id, "nonce": nonce, "mac": mac,
+		"deviceId": id, "nonce": nonce, "signature": key.sign(nonce),
 	})
 	if replay.Code != "nonce_invalid" {
 		t.Fatalf("replay de nonce: esperava nonce_invalid, obteve %q", replay.Code)
@@ -54,7 +49,7 @@ func TestP1NativeIdentityNonceAndRevoke(t *testing.T) {
 
 	// Nova sessão autentica normalmente.
 	c2 := env.startNative(t)
-	c2.authenticate(id, secret)
+	c2.authenticate(id, key)
 
 	// Revogar um dispositivo mata a sessão já aberta dele.
 	w := env.do(http.MethodDelete, "/api/devices/"+id, nil, env.dashboardHeaders(""))
@@ -84,8 +79,8 @@ func TestP1ExtensionIDFromEnv(t *testing.T) {
 	if c.origin != envOrigin {
 		t.Fatalf("origem esperada %s, helper montou %s", envOrigin, c.origin)
 	}
-	id, secret := env.pairDevice(t, c)
-	c.authenticate(id, secret)
+	id, key := env.pairDevice(t, c)
+	c.authenticate(id, key)
 }
 
 // 3/9/10. Grant de uso único, TTL, vínculo tab/frame, HTTPS-only.

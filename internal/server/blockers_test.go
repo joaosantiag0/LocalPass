@@ -244,9 +244,11 @@ func TestPairCodeSingleUseConcurrent(t *testing.T) {
 
 	const workers = 8
 	clients := make([]*nativeClient, workers)
+	keys := make([]*testDeviceKey, workers)
 	for i := 0; i < workers; i++ {
 		clients[i] = env.startNative(t)
 		clients[i].hello("")
+		keys[i] = newTestDeviceKey(t)
 	}
 	results := make([]nativehost.Envelope, workers)
 	var wg sync.WaitGroup
@@ -256,7 +258,9 @@ func TestPairCodeSingleUseConcurrent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			results[i] = clients[i].callRaw("pair", map[string]string{"code": codeRes.Code})
+			results[i] = clients[i].callRaw("pair", map[string]interface{}{
+				"code": codeRes.Code, "alg": keys[i].Alg, "publicKey": keys[i].PublicKey,
+			})
 		}(i)
 	}
 	close(start)
@@ -400,7 +404,10 @@ func TestLockClearsGrantsAndPairCode(t *testing.T) {
 	}
 	c2 := env.startNative(t)
 	c2.hello("")
-	if resp := c2.callErr("pair", map[string]string{"code": codeRes.Code}); resp.Code != "pair_code_invalid" {
+	key := newTestDeviceKey(t)
+	if resp := c2.callErr("pair", map[string]interface{}{
+		"code": codeRes.Code, "alg": key.Alg, "publicKey": key.PublicKey,
+	}); resp.Code != "pair_code_invalid" {
 		t.Fatalf("código após lock: esperava pair_code_invalid, obteve %q", resp.Code)
 	}
 }

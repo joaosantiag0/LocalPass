@@ -1,13 +1,22 @@
 // Cliente do Native Messaging host. A extensão não fala HTTP com o LocalPass:
 // o host (com.localpass.host) repassa as mensagens ao socket do daemon.
 //
-// Pareamento: o daemon entrega deviceId + deviceSecret uma única vez, pelo
-// socket. Depois disso, cada sessão do host recebe um nonce e a extensão prova
-// a credencial com HMAC-SHA256; o segredo nunca volta a trafegar.
+// Pareamento v2: a extensão gera um par Ed25519 (ou ECDSA P-256, fallback)
+// com WebCrypto, envia SÓ a chave pública no `pair` e guarda a chave privada
+// não-extraível como CryptoKey no IndexedDB. Cada sessão do host recebe um
+// nonce e a extensão assina versão-do-protocolo + nonce; o daemon verifica com
+// a chave pública. Nenhum segredo simétrico de dispositivo existe no servidor.
 
 const LP_NATIVE_HOST = "com.localpass.host";
-const LP_DEVICE_KEYS = ["lpDeviceId", "lpDeviceSecret", "lpDeviceName", "lpDeviceOrigin"];
-const LP_PROTOCOL_LABEL = "localpass-nmh-v1";
+const LP_DEVICE_KEYS = ["lpDeviceId", "lpDeviceName", "lpDeviceOrigin", "lpDeviceAlg"];
+// Segredo HMAC da 0.3.0 (protocolo v1): removido do perfil no upgrade.
+const LP_LEGACY_DEVICE_KEYS = ["lpDeviceSecret"];
+const LP_PROTOCOL_VERSION = 2;
+
+const LP_IDB_NAME = "localpass-device";
+const LP_IDB_VERSION = 1;
+const LP_IDB_STORE = "keys";
+const LP_KEY_ID = "device-signing-key";
 
 const lpNative = {
   port: null,
@@ -29,61 +38,129 @@ function lpNativeError(msg) {
   return err;
 }
 
-function lpHexToBytes(hex) {
-  const clean = String(hex || "").trim();
-  if (!/^[0-9a-f]+$/i.test(clean) || clean.length % 2 !== 0) return new Uint8Array();
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  return out;
+// ---------------------------------------------------------
+// IndexedDB: só a CryptoKey privada (não-extraível) e metadados públicos
+// ---------------------------------------------------------
+let lpIdbPromise = null;
+
+function lpIdbOpen() {
+  if (lpIdbPromise) return lpIdbPromise;
+  lpIdbPromise = new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = indexedDB.open(LP_IDB_NAME, LP_IDB_VERSION);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(LP_IDB_STORE)) {
+        db.createObjectStore(LP_IDB_STORE, { keyPath: "id" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB indisponível"));
+    req.onblocked = () => reject(new Error("IndexedDB bloqueado por outra aba"));
+  }).catch((e) => {
+    lpIdbPromise = null;
+    throw e;
+  });
+  return lpIdbPromise;
 }
 
-function lpBytesToHex(bytes) {
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function lpIdbGet(key) {
+  const db = await lpIdbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(LP_IDB_STORE, "readonly");
+    const req = tx.objectStore(LP_IDB_STORE).get(key);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error || new Error("falha ao ler a chave do dispositivo"));
+  });
 }
 
-async function lpChallengeMAC(secretHex, nonce) {
-  const raw = lpHexToBytes(secretHex);
-  if (!raw.length) throw lpOfflineError("credencial do dispositivo inválida", "not_paired");
-  const key = await crypto.subtle.importKey(
-    "raw",
-    raw,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const msg = new TextEncoder().encode(`${LP_PROTOCOL_LABEL}\n${nonce}`);
-  const sig = await crypto.subtle.sign("HMAC", key, msg);
-  return lpBytesToHex(new Uint8Array(sig));
+async function lpIdbPut(record) {
+  const db = await lpIdbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(LP_IDB_STORE, "readwrite");
+    tx.objectStore(LP_IDB_STORE).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("falha ao guardar a chave do dispositivo"));
+    tx.onabort = () => reject(tx.error || new Error("gravação da chave abortada"));
+  });
 }
 
+async function lpIdbDelete(key) {
+  const db = await lpIdbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(LP_IDB_STORE, "readwrite");
+    tx.objectStore(LP_IDB_STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("falha ao apagar a chave do dispositivo"));
+  });
+}
+
+async function lpSaveSigningKey(key) {
+  await lpIdbPut({
+    id: LP_KEY_ID,
+    privateKey: key.privateKey,
+    alg: key.alg,
+    publicKeyB64: key.publicKeyB64,
+    createdAt: Date.now(),
+  });
+}
+
+async function lpGetSigningKey() {
+  try {
+    return await lpIdbGet(LP_KEY_ID);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function lpDeleteSigningKey() {
+  try {
+    await lpIdbDelete(LP_KEY_ID);
+  } catch (_) {}
+}
+
+// ---------------------------------------------------------
+// Metadados do dispositivo (públicos; a chave privada nunca vai ao storage)
+// ---------------------------------------------------------
 async function lpDeviceCreds() {
   const data = await chrome.storage.local.get(LP_DEVICE_KEYS);
   return {
     id: data.lpDeviceId || "",
-    secret: data.lpDeviceSecret || "",
     name: data.lpDeviceName || "",
     origin: data.lpDeviceOrigin || "",
+    alg: data.lpDeviceAlg || "",
   };
 }
 
-async function lpSaveDevice(deviceId, deviceSecret, name, origin) {
+async function lpSaveDevice(deviceId, name, origin, alg) {
   await chrome.storage.local.set({
     lpDeviceId: deviceId,
-    lpDeviceSecret: deviceSecret,
     lpDeviceName: name || "",
     lpDeviceOrigin: origin || "",
+    lpDeviceAlg: alg || "",
   });
 }
 
 async function lpClearDevice() {
-  await chrome.storage.local.remove(LP_DEVICE_KEYS);
+  await chrome.storage.local.remove([...LP_DEVICE_KEYS, ...LP_LEGACY_DEVICE_KEYS]);
+  await lpDeleteSigningKey();
 }
 
 async function lpHasDevice() {
   const creds = await lpDeviceCreds();
-  return Boolean(creds.id && creds.secret);
+  if (!creds.id) return false;
+  const key = await lpGetSigningKey();
+  return Boolean(key && key.privateKey);
 }
 
+// ---------------------------------------------------------
+// Porta nativa
+// ---------------------------------------------------------
 function lpResetNative(port, err) {
   if (port && lpNative.port !== port) return;
   if (lpNative.port) {
@@ -151,31 +228,45 @@ function lpExtensionOrigin() {
   return `chrome-extension://${chrome.runtime.id}`;
 }
 
-// lpEnsureSession faz hello + auth (quando há dispositivo salvo). Devolve
-// {paired, unlocked, vaultExists}. Nunca devolve o segredo.
+// lpEnsureSession faz hello + auth (quando há dispositivo e chave salvos).
+// Devolve {paired, unlocked, vaultExists}. Nunca devolve chave nem segredo.
 async function lpEnsureSession() {
   if (lpNative.ready) return lpNative.ready;
   lpNative.ready = (async () => {
     const creds = await lpDeviceCreds();
+    const key = creds.id ? await lpGetSigningKey() : null;
     const hello = await lpNativeRaw("hello", {
       origin: lpExtensionOrigin(),
       deviceId: creds.id,
       name: creds.name || lpBrowserName(),
-      version: 1,
+      version: LP_PROTOCOL_VERSION,
     });
-    if (!creds.id || !creds.secret) {
+    if (Number(hello.protocol) !== LP_PROTOCOL_VERSION) {
+      throw lpOfflineError(
+        "Versão do protocolo nativo incompatível; atualize a extensão e o LocalPass.",
+        "protocol_mismatch"
+      );
+    }
+    if (!creds.id || !key || !key.privateKey) {
+      // Upgrade do esquema HMAC v1 ou IndexedDB apagado: sem chave privada não
+      // há como assinar; exige re-pareamento (e limpa qualquer segredo antigo).
+      if (creds.id) await lpClearDevice();
       return { paired: false, unlocked: false, vaultExists: Boolean(hello.vaultExists) };
     }
     if (!hello.paired) {
       await lpClearDevice();
       return { paired: false, unlocked: false, vaultExists: Boolean(hello.vaultExists) };
     }
-    const mac = await lpChallengeMAC(creds.secret, hello.nonce);
+    const signature = await LPDeviceKey.signChallenge(key.privateKey, hello.nonce);
     let auth;
     try {
-      auth = await lpNativeRaw("auth", { deviceId: creds.id, nonce: hello.nonce, mac });
+      auth = await lpNativeRaw("auth", {
+        deviceId: creds.id,
+        nonce: hello.nonce,
+        signature,
+      });
     } catch (e) {
-      if (e.code === "device_revoked" || e.code === "not_paired") {
+      if (e.code === "device_revoked" || e.code === "not_paired" || e.code === "device_expired") {
         await lpClearDevice();
         return { paired: false, unlocked: false, vaultExists: Boolean(hello.vaultExists) };
       }
@@ -203,9 +294,9 @@ async function lpNativeCall(type, data) {
   try {
     return await lpNativeRaw(type, data);
   } catch (e) {
-    // Dispositivo revogado no dashboard: apaga a credencial local e força um
-    // novo hello para o popup cair no fluxo de pareamento.
-    if (e.code === "device_revoked" || e.code === "not_paired") {
+    // Dispositivo revogado/expirado no dashboard: apaga a credencial local e
+    // força um novo hello para o popup cair no fluxo de pareamento.
+    if (e.code === "device_revoked" || e.code === "not_paired" || e.code === "device_expired") {
       await lpClearDevice();
       lpNative.ready = null;
     }
@@ -214,23 +305,36 @@ async function lpNativeCall(type, data) {
 }
 
 async function lpNativePair(code, name) {
-  // Garante o hello (nonce/origem) antes de enviar o código.
+  // Garante o hello (nonce/origem) antes de enviar o código. Uma sessão antiga
+  // pode falhar; o pareamento em si só precisa da origem e do código.
   await lpEnsureSession().catch((e) => {
-    if (e.code === "app_offline") throw e;
-    // Sem dispositivo, hello não falha; falhas de auth antiga não impedem parear.
+    if (e.code === "app_offline" || e.code === "protocol_mismatch") throw e;
   });
+  const previous = await lpDeviceCreds();
+  const key = await LPDeviceKey.generateSigningKey();
   const res = await lpNativeRaw("pair", {
     code: String(code || "").trim(),
     name: name || lpBrowserName(),
+    alg: key.alg,
+    publicKey: key.publicKeyB64,
+    previousDeviceId: previous.id || "",
   });
-  await lpSaveDevice(res.deviceId, res.deviceSecret, res.name || name, res.origin);
+  if (!res.deviceId || res.deviceSecret) {
+    throw lpOfflineError("resposta de pareamento inválida", "pair_failed");
+  }
+  // Só grava a chave nova depois que o servidor confirmou: uma falha de
+  // pareamento não destrói a credencial anterior.
+  await lpSaveSigningKey(key);
+  await lpSaveDevice(res.deviceId, res.name || name, res.origin, key.alg);
   lpNative.ready = null; // próxima chamada refaz hello+auth com o novo device
   return res;
 }
 
 async function lpNativeUnpair() {
   await lpClearDevice();
-  lpNative.ready = null;
+  // Derruba a sessão autenticada na hora: fecha o socket/porta nativa em vez de
+  // deixar unlock/match/fill vivos até o service worker morrer.
+  lpResetNative(null, lpOfflineError("pareamento esquecido neste navegador", "not_paired"));
 }
 
 async function lpNativeUnlock(password) {
@@ -259,5 +363,18 @@ async function lpNativeFill(itemId, accountIndex, origin, tabId, frameId) {
     origin,
     tabId,
     frameId,
+  });
+}
+
+// Qualquer mudança de pareamento no storage.local (por exemplo, "esquecer
+// pareamento" ou um pareamento feito na página de opções) invalida a sessão
+// autenticada em memória e a porta nativa. Sem isso, o service worker
+// continuaria respondendo unlock/match/fill com a credencial antiga.
+if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    const touched = [...LP_DEVICE_KEYS, ...LP_LEGACY_DEVICE_KEYS].some((key) => key in changes);
+    if (!touched) return;
+    lpResetNative(null, lpOfflineError("pareamento alterado neste navegador", "session_reset"));
   });
 }

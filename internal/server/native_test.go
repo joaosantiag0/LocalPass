@@ -1,6 +1,10 @@
 package server
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -113,7 +117,37 @@ func (c *nativeClient) hello(deviceID string) map[string]interface{} {
 	})
 }
 
-func (e *testEnv) pairDevice(t *testing.T, c *nativeClient) (deviceID, secret string) {
+// testDeviceKey simula a chave privada guardada pela extensão. O servidor só
+// recebe a pública (SPKI base64), exatamente como no pareamento real.
+type testDeviceKey struct {
+	Alg       string
+	PublicKey string
+	priv      ed25519.PrivateKey
+}
+
+func newTestDeviceKey(t *testing.T) *testDeviceKey {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testDeviceKey{
+		Alg:       nativehost.AlgEd25519,
+		PublicKey: base64.StdEncoding.EncodeToString(der),
+		priv:      priv,
+	}
+}
+
+func (k *testDeviceKey) sign(nonce string) string {
+	sig := ed25519.Sign(k.priv, nativehost.ChallengeMessage(nonce))
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+func (e *testEnv) pairDevice(t *testing.T, c *nativeClient) (deviceID string, key *testDeviceKey) {
 	t.Helper()
 	w := e.do("POST", "/api/devices/pair/code", map[string]string{}, e.dashboardHeaders(e.stepUp()))
 	if w.Code != 200 {
@@ -123,28 +157,35 @@ func (e *testEnv) pairDevice(t *testing.T, c *nativeClient) (deviceID, secret st
 		Code string `json:"code"`
 	}
 	decodeJSON(t, w, &codeRes)
+	key = newTestDeviceKey(t)
 	c.hello("")
-	res := c.callOK("pair", map[string]interface{}{"code": codeRes.Code, "name": "Chrome de teste"})
+	res := c.callOK("pair", map[string]interface{}{
+		"code":      codeRes.Code,
+		"name":      "Chrome de teste",
+		"alg":       key.Alg,
+		"publicKey": key.PublicKey,
+	})
 	id, _ := res["deviceId"].(string)
-	sec, _ := res["deviceSecret"].(string)
-	if id == "" || sec == "" {
-		t.Fatalf("pareamento sem deviceId/secret: %+v", res)
+	if id == "" {
+		t.Fatalf("pareamento sem deviceId: %+v", res)
 	}
-	return id, sec
+	if _, leaked := res["deviceSecret"]; leaked {
+		t.Fatalf("pareamento não pode devolver segredo simétrico: %+v", res)
+	}
+	return id, key
 }
 
-func (c *nativeClient) authenticate(deviceID, secret string) map[string]interface{} {
+func (c *nativeClient) authenticate(deviceID string, key *testDeviceKey) map[string]interface{} {
 	c.t.Helper()
 	hello := c.hello(deviceID)
 	nonce, _ := hello["nonce"].(string)
-	mac, err := nativehost.ChallengeMAC(secret, nonce)
-	if err != nil {
-		c.t.Fatal(err)
+	if nonce == "" {
+		c.t.Fatal("hello sem nonce")
 	}
 	return c.callOK("auth", map[string]interface{}{
-		"deviceId": deviceID,
-		"nonce":    nonce,
-		"mac":      mac,
+		"deviceId":  deviceID,
+		"nonce":     nonce,
+		"signature": key.sign(nonce),
 	})
 }
 
@@ -152,8 +193,8 @@ func (c *nativeClient) authenticate(deviceID, secret string) map[string]interfac
 func (e *testEnv) authedNative(t *testing.T) (*nativeClient, string) {
 	t.Helper()
 	c := e.startNative(t)
-	id, sec := e.pairDevice(t, c)
-	c.authenticate(id, sec)
+	id, key := e.pairDevice(t, c)
+	c.authenticate(id, key)
 	return c, id
 }
 
