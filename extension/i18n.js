@@ -8,7 +8,7 @@ const EXT_TRANSLATIONS = {
   en: {
     // Offline view
     "offline.title": "LocalPass",
-    "offline.msg": "Could not connect to LocalPass at <code>127.0.0.1:17890</code>.",
+    "offline.msg": "Could not reach the LocalPass native host.",
     "offline.hint": "Start the app on your PC and click Try again.",
     "offline.retry": "Try again",
     "offline.open_browser": "Open LocalPass in browser",
@@ -98,10 +98,12 @@ const EXT_TRANSLATIONS = {
     "err.open_http": "Open an http/https page to fill",
     "err.reload_page": "Reload the page and try again",
     "err.lock_failed_dashboard": "Could not lock on the server. Use the Lock button in the dashboard.",
+    "err.no_fields": "No password, username or 2FA field was found on this page.",
+    "fill.partial": "Partial fill: could not find a field for: {0}.",
 
     // Options Page & Popup header
     "options.title": "LocalPass — Extension",
-    "options.desc": "Server URL for LocalPass (default: 127.0.0.1:17890). Master password is entered in the extension popup.",
+    "options.desc": "The extension talks to LocalPass through the native host. No password or token is sent over HTTP.",
     "options.language": "Language / Idioma",
     "options.auto_detect": "🌐 Auto (Detect from browser)",
     "options.lang_en": "🇺🇸 English",
@@ -174,7 +176,7 @@ const EXT_TRANSLATIONS = {
   pt: {
     // Offline view
     "offline.title": "LocalPass",
-    "offline.msg": "Não foi possível conectar ao LocalPass em <code>127.0.0.1:17890</code>.",
+    "offline.msg": "Não foi possível falar com o host nativo do LocalPass.",
     "offline.hint": "Inicie o app no PC e clique em Tentar de novo.",
     "offline.retry": "Tentar de novo",
     "offline.open_browser": "Abrir LocalPass no navegador",
@@ -264,10 +266,12 @@ const EXT_TRANSLATIONS = {
     "err.open_http": "Abra uma página http/https para preencher",
     "err.reload_page": "Recarregue a página e tente de novo",
     "err.lock_failed_dashboard": "Não foi possível bloquear no servidor. Use o botão Bloquear no dashboard.",
+    "err.no_fields": "Nenhum campo de senha, usuário ou 2FA foi encontrado nesta página.",
+    "fill.partial": "Preenchimento parcial: não encontrei campo de {0}.",
 
     // Options Page & Popup header
     "options.title": "LocalPass — extensão",
-    "options.desc": "URL do servidor LocalPass (padrão: 127.0.0.1:17890). A senha mestra é digitada no popup da extensão.",
+    "options.desc": "A extensão fala com o LocalPass pelo host nativo. Nenhuma senha ou token trafega por HTTP.",
     "options.language": "Idioma / Language",
     "options.auto_detect": "🌐 Automático (Detectar do navegador)",
     "options.lang_en": "🇺🇸 English",
@@ -340,7 +344,7 @@ const EXT_TRANSLATIONS = {
   es: {
     // Offline view
     "offline.title": "LocalPass",
-    "offline.msg": "No se pudo conectar a LocalPass en <code>127.0.0.1:17890</code>.",
+    "offline.msg": "No se pudo contactar con el host nativo de LocalPass.",
     "offline.hint": "Inicie la aplicación en la PC y haga clic en Intentar de nuevo.",
     "offline.retry": "Intentar de nuevo",
     "offline.open_browser": "Abrir LocalPass en el navegador",
@@ -430,10 +434,12 @@ const EXT_TRANSLATIONS = {
     "err.open_http": "Abra una página http/https para rellenar",
     "err.reload_page": "Recargue la página e intente de nuevo",
     "err.lock_failed_dashboard": "No se pudo bloquear en el servidor. Use el botón Bloquear en el dashboard.",
+    "err.no_fields": "No se encontró ningún campo de contraseña, usuario o 2FA en esta página.",
+    "fill.partial": "Relleno parcial: no se encontró un campo de {0}.",
 
     // Options Page & Popup header
     "options.title": "LocalPass — Extensión",
-    "options.desc": "URL del servidor LocalPass (predeterminado: 127.0.0.1:17890). La contraseña maestra se introduce en el popup de la extensión.",
+    "options.desc": "La extensión se comunica con LocalPass mediante el host nativo. Ninguna contraseña o token viaja por HTTP.",
     "options.language": "Idioma / Language",
     "options.auto_detect": "🌐 Automático (Detectar del navegador)",
     "options.lang_en": "🇺🇸 English",

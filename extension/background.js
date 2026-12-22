@@ -1,8 +1,7 @@
-// Service worker da extensão: metadados, badge e preenchimento mediado pelo popup.
-// Nenhum segredo é devolvido ao popup ou ao content script antes do gesto do usuário.
-importScripts("api.js");
+// Service worker da extensão: metadados, badge e preenchimento mediado pelo
+// popup, tudo pelo Native Messaging host. Nenhum fetch, nenhum token.
+importScripts("api.js", "devicekey.js", "native.js");
 
-// Upgrade 0.1.x: apaga o token principal legado e a base URL livre.
 lpMigrateLegacy().catch(() => {});
 
 function isExtensionPage(sender) {
@@ -17,6 +16,10 @@ function isExtensionPage(sender) {
 
 function isContentScript(sender) {
   return Boolean(sender && sender.id === chrome.runtime.id && sender.tab);
+}
+
+function errorCode(e) {
+  return String(e?.code || "");
 }
 
 async function setBadge(tabId, count) {
@@ -47,8 +50,8 @@ async function checkAndSetBadgeForUrl(tabId, url) {
     return 0;
   }
   try {
-    const st = await lpFetchStatus();
-    if (!st || !st.unlocked || !(await lpHasToken())) {
+    const st = await lpNativeStatus();
+    if (!st.paired || !st.unlocked) {
       await clearBadge(tabId);
       return 0;
     }
@@ -57,8 +60,8 @@ async function checkAndSetBadgeForUrl(tabId, url) {
       await clearBadge(tabId);
       return 0;
     }
-    const creds = await lpApi(`/api/extension/match?origin=${encodeURIComponent(origin)}`);
-    const count = Array.isArray(creds) ? creds.length : 0;
+    const res = await lpNativeMatch(origin);
+    const count = Array.isArray(res?.creds) ? res.creds.length : 0;
     await setBadge(tabId, count);
     return count;
   } catch (_) {
@@ -91,12 +94,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => clearBadge(tabId));
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && ("extToken" in changes || "extTokenExpires" in changes)) {
-    updateActiveTabBadge();
-  }
-});
-
 async function activeTabInfo() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id || !tab.url) return null;
@@ -108,49 +105,54 @@ async function activeTabInfo() {
 async function fillActiveTab(itemId, accountIndex) {
   const info = await activeTabInfo();
   if (!info) throw new Error("Abra uma página HTTPS para preencher");
-  if (!info.origin.startsWith("https://")) throw new Error("Preenchimento bloqueado em páginas HTTP");
-
-  // 1) grant de uso único vinculado a origem/aba/frame/item
-  const { grantId } = await lpApi("/api/extension/fill", {
-    method: "POST",
-    body: JSON.stringify({
-      itemId,
-      accountIndex: Number(accountIndex) || 0,
-      origin: info.origin,
-      tabId: info.tabId,
-      frameId: info.frameId,
-    }),
-  });
-
-  // 2) resgate único: o segredo fica somente neste service worker
-  const secret = await lpApi("/api/extension/fill/redeem", {
-    method: "POST",
-    body: JSON.stringify({
-      grantId,
-      origin: info.origin,
-      tabId: info.tabId,
-      frameId: info.frameId,
-    }),
-  });
-
-  // 3) entrega ao content script da aba, que preenche os campos.
-  // O popup recebe apenas {ok:true}; nunca recebe username/senha/TOTP.
-  const result = await chrome.tabs.sendMessage(
-    info.tabId,
-    {
-      type: "fillCredential",
-      requestId: grantId,
-      origin: info.origin,
-      username: secret.username || "",
-      password: secret.password || "",
-      totpCode: secret.totpCode || "",
-    },
-    { frameId: info.frameId }
-  );
-  if (!result?.ok) {
-    throw new Error("Não foi possível preencher os campos desta página");
+  if (!info.origin.startsWith("https://")) {
+    const err = new Error("Preenchimento bloqueado em páginas HTTP");
+    err.code = "http_blocked";
+    throw err;
   }
-  return { ok: true };
+
+  // 1) grant de uso único + 2) resgate, ambos pelo host nativo. O segredo fica
+  // somente neste service worker até a entrega ao content script da aba.
+  const secret = await lpNativeFill(
+    itemId,
+    Number(accountIndex) || 0,
+    info.origin,
+    info.tabId,
+    info.frameId
+  );
+
+  // 3) entrega ao content script da aba, que preenche os campos. O popup recebe
+  // o que foi realmente preenchido (sem segredo).
+  let result;
+  try {
+    result = await chrome.tabs.sendMessage(
+      info.tabId,
+      {
+        type: "fillCredential",
+        requestId: `${itemId}:${Date.now()}`,
+        origin: info.origin,
+        username: secret.username || "",
+        password: secret.password || "",
+        totpCode: secret.totpCode || "",
+      },
+      { frameId: info.frameId }
+    );
+  } catch (e) {
+    const err = new Error("Não foi possível preencher: recarregue a página e tente de novo");
+    err.code = "content_unreachable";
+    throw err;
+  }
+  if (!result?.ok) {
+    const err = new Error("Nenhum campo de usuário/senha/2FA encontrado nesta página");
+    err.code = "fill_no_fields";
+    throw err;
+  }
+  return {
+    ok: true,
+    partial: Boolean(result.missing && result.missing.length),
+    filled: result.filled || {},
+    missing: result.missing || [],
+  };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -161,7 +163,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
-      // Conteúdo da página nunca pede unlock/match/fill; só o popup (página da extensão).
+      // Conteúdo da página nunca pede unlock/match/fill; só o popup (página da
+      // extensão) e o content script para badge (sem segredo).
       if (!isExtensionPage(sender) && !isContentScript(sender)) {
         sendResponse({ ok: false, error: "remetente inválido" });
         return;
@@ -181,52 +184,58 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "status") {
         try {
-          sendResponse({ ok: true, status: await lpFetchStatus() });
+          sendResponse({ ok: true, status: await lpNativeStatus() });
         } catch (e) {
-          sendResponse({ ok: false, offline: true, error: e.message || "LocalPass offline" });
+          sendResponse({
+            ok: false,
+            offline: errorCode(e) === "app_offline",
+            code: errorCode(e),
+            error: e.message || "LocalPass offline",
+          });
         }
         return;
       }
 
       if (msg.type === "paired") {
-        sendResponse({ ok: true, paired: await lpHasToken() });
+        sendResponse({ ok: true, paired: await lpHasDevice() });
         return;
       }
 
       if (msg.type === "pair") {
         try {
-          const res = await lpPair(msg.code);
+          const res = await lpNativePair(msg.code);
           await updateActiveTabBadge();
           sendResponse({ ok: true, origin: res.origin });
         } catch (e) {
-          sendResponse({ ok: false, error: e.message || "pareamento falhou" });
+          sendResponse({ ok: false, code: errorCode(e), error: e.message || "pareamento falhou" });
         }
+        return;
+      }
+
+      if (msg.type === "unpair") {
+        await lpNativeUnpair();
+        await updateActiveTabBadge();
+        sendResponse({ ok: true });
         return;
       }
 
       if (msg.type === "unlock") {
         try {
-          const res = await lpUnlock(msg.password);
+          await lpNativeUnlock(msg.password);
           await updateActiveTabBadge();
-          // Não devolver o token ao popup; ele já está no storage da extensão.
-          sendResponse({ ok: true, expiresAt: res.expiresAt });
+          sendResponse({ ok: true });
         } catch (e) {
-          sendResponse({ ok: false, error: e.message || "senha incorreta" });
+          sendResponse({ ok: false, code: errorCode(e), error: e.message || "senha incorreta" });
         }
         return;
       }
 
       if (msg.type === "lock") {
-        // Só confirma o bloqueio se o servidor confirmar. Falha silenciosa aqui
-        // fazia o popup afirmar "bloqueado" com o cofre ainda aberto.
+        // Só confirma o bloqueio se o daemon confirmar.
         try {
-          await lpApi("/api/extension/lock", { method: "POST" });
+          await lpNativeLock();
         } catch (e) {
-          sendResponse({
-            ok: false,
-            error: e.message || "falha ao bloquear no servidor",
-            status: e.status,
-          });
+          sendResponse({ ok: false, code: errorCode(e), error: e.message || "falha ao bloquear no servidor" });
           return;
         }
         await updateActiveTabBadge();
@@ -245,17 +254,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         try {
-          const creds = await lpApi(
-            `/api/extension/match?origin=${encodeURIComponent(info.origin)}`
-          );
-          const count = Array.isArray(creds) ? creds.length : 0;
-          await setBadge(info.tabId, count);
-          sendResponse({ ok: true, creds: creds || [], origin: info.origin, tabId: info.tabId });
+          const res = await lpNativeMatch(info.origin);
+          const creds = Array.isArray(res?.creds) ? res.creds : [];
+          await setBadge(info.tabId, creds.length);
+          sendResponse({ ok: true, creds, origin: info.origin, tabId: info.tabId });
         } catch (e) {
           sendResponse({
             ok: false,
-            locked: e.status === 423,
-            unauthorized: e.status === 401,
+            locked: errorCode(e) === "locked",
+            unauthorized: errorCode(e) === "unauthorized",
+            notPaired:
+              errorCode(e) === "not_paired" ||
+              errorCode(e) === "device_revoked" ||
+              errorCode(e) === "device_expired",
+            offline: errorCode(e) === "app_offline",
+            code: errorCode(e),
             error: e.message || "falha ao consultar",
           });
         }
@@ -267,12 +280,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const result = await fillActiveTab(msg.itemId, msg.accountIndex);
           sendResponse(result);
         } catch (e) {
-          sendResponse({ ok: false, error: e.message || "falha ao preencher" });
+          sendResponse({ ok: false, code: errorCode(e), error: e.message || "falha ao preencher" });
         }
         return;
       }
 
       if (msg.type === "openDashboard") {
+        // Abrir o dashboard é uma ação explícita do usuário; nenhum segredo vai
+        // no request.
         await chrome.tabs.create({ url: "http://127.0.0.1:17890" });
         sendResponse({ ok: true });
         return;
@@ -287,7 +302,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       sendResponse({ ok: false, error: "unknown message type" });
     } catch (e) {
-      sendResponse({ ok: false, error: e.message });
+      sendResponse({ ok: false, code: errorCode(e), error: e.message });
     }
   })();
   return true;

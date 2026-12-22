@@ -138,15 +138,18 @@ type Server struct {
 	activityMu        sync.Mutex
 	stopAutoLock      chan struct{}
 
-	// Pareamento / credencial da extensão (um dispositivo por instalação).
+	// Pareamento por dispositivo (Native Messaging). O código é gerado no
+	// dashboard; as credenciais vivem em vault.devices.
 	envExtOrigin    string
-	pairedExtOrigin string
-	extTokenHash    string
-	extExpires      time.Time
 	pairCode        string
 	pairCodeExpires time.Time
 	pairAttempts    int
 	extMu           sync.RWMutex
+
+	// Geração de autenticação/credencial. Incrementada em lock/revogação para
+	// que unlock/pair em voo não ressuscite uma sessão ou grant antigo.
+	authGenMu sync.Mutex
+	authGen   uint64
 
 	// Grants de preenchimento de uso único.
 	fillGrantTTL time.Duration
@@ -156,6 +159,30 @@ type Server struct {
 
 	auditMu      sync.Mutex
 	auditEntries []AuditEntry
+
+	// Hooks determinísticos de teste para interleavings de geração. Nil em
+	// produção; protegidos pelo mutex para o -race.
+	testHookMu          sync.Mutex
+	testAfterUnlock     func()
+	testAfterPairCreate func()
+}
+
+func (s *Server) runAfterUnlock() {
+	s.testHookMu.Lock()
+	hook := s.testAfterUnlock
+	s.testHookMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (s *Server) runAfterPairCreate() {
+	s.testHookMu.Lock()
+	hook := s.testAfterPairCreate
+	s.testHookMu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 func New(v *vault.Vault) *Server {
@@ -167,16 +194,15 @@ func New(v *vault.Vault) *Server {
 		fillGrantTTL:      defaultFillTTL,
 		fillGrants:        make(map[string]*fillGrant),
 		usedGrants:        make(map[string]time.Time),
+		authGen:           1,
 	}
 	if env := os.Getenv("LOCALPASS_EXTENSION_ID"); strings.TrimSpace(env) != "" {
 		if origin := normalizeExtensionOrigin(env); origin != "" {
 			s.envExtOrigin = origin
-			s.pairedExtOrigin = origin
 		} else {
 			log.Printf("LOCALPASS_EXTENSION_ID inválido (esperado ID de 32 caracteres ou chrome-extension://<id>/): %q", env)
 		}
 	}
-	s.loadPersistedExtension()
 	go s.autoLockLoop()
 	return s
 }
@@ -203,20 +229,39 @@ func (s *Server) touchActivity() {
 	s.activityMu.Unlock()
 }
 
+// resumeLockThreshold detecta que o processo ficou suspenso (sleep do macOS):
+// um ticker de 100 ms que só chega 30 s depois significa que a máquina dormiu
+// ou o processo foi congelado. Bloquear nesse caso é a escolha segura.
+const resumeLockThreshold = 30 * time.Second
+
 func (s *Server) autoLockLoop() {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	lastTick := time.Now()
 	for {
 		select {
 		case <-s.stopAutoLock:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			jumped := now.Sub(lastTick)
+			lastTick = now
+
 			s.activityMu.Lock()
 			timeout := s.inactivityTimeout
 			last := s.lastActivity
 			s.activityMu.Unlock()
 
-			if timeout > 0 && s.vault.IsUnlocked() && time.Since(last) >= timeout {
+			if !s.vault.IsUnlocked() {
+				continue
+			}
+			// Sleep/suspensão: não espera o timeout de inatividade.
+			if jumped > resumeLockThreshold {
+				s.vault.Lock()
+				s.clearToken()
+				s.clearEphemeralState()
+				continue
+			}
+			if timeout > 0 && time.Since(last) >= timeout {
 				s.vault.Lock()
 				s.clearToken()
 				s.clearEphemeralState()
@@ -241,18 +286,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/vault/dedup", s.handleDedup)
 	mux.HandleFunc("/api/autostart", s.handleAutostart)
 	mux.HandleFunc("/api/audit", s.handleAudit)
-	mux.HandleFunc("/api/extension/status", s.handleExtensionStatus)
-	mux.HandleFunc("/api/extension/connect", s.handleExtensionConnectDeprecated)
-	mux.HandleFunc("/api/extension/pair/code", s.handleExtensionPairCode)
-	mux.HandleFunc("/api/extension/pair", s.handleExtensionPair)
-	mux.HandleFunc("/api/extension/revoke", s.handleExtensionRevoke)
-	mux.HandleFunc("/api/extension/unlock", s.handleExtensionUnlock)
-	mux.HandleFunc("/api/extension/lock", s.handleExtensionLock)
-	mux.HandleFunc("/api/extension/match", s.handleExtensionMatch)
-	mux.HandleFunc("/api/extension/fill", s.handleExtensionFill)
-	mux.HandleFunc("/api/extension/fill/redeem", s.handleExtensionFillRedeem)
-	mux.HandleFunc("/api/extension/save", s.handleExtensionSave)
-	mux.HandleFunc("/api/extension/totp", s.handleExtensionTOTPDeprecated)
+	// O caminho HTTP da extensão foi retirado no P1: a extensão fala apenas
+	// pelo Native Messaging host (unix socket). Rotas antigas respondem 410.
+	mux.HandleFunc("/api/extension/", s.handleExtensionHTTPGone)
+	mux.HandleFunc("/api/devices", s.handleDevices)
+	mux.HandleFunc("/api/devices/", s.handleDeviceByID)
+	mux.HandleFunc("/api/devices/pair/code", s.handleDevicePairCode)
 	return s.withSecurity(mux)
 }
 
@@ -307,17 +346,6 @@ func isDashboardOrigin(r *http.Request, origin string) bool {
 	return strings.EqualFold(origin, "http://"+r.Host)
 }
 
-func (s *Server) isPairedExtensionOrigin(origin string) bool {
-	norm := normalizeExtensionOrigin(origin)
-	if norm == "" {
-		return false
-	}
-	s.extMu.RLock()
-	paired := s.pairedExtOrigin
-	s.extMu.RUnlock()
-	return paired != "" && norm == paired
-}
-
 func (s *Server) withSecurity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Cabeçalhos de segurança em todas as respostas.
@@ -346,29 +374,9 @@ func (s *Server) withSecurity(next http.Handler) http.Handler {
 		origin := r.Header.Get("Origin")
 		allowed := origin == ""
 		if origin != "" {
-			switch {
-			case isDashboardOrigin(r, origin):
-				allowed = true
-			case normalizeExtensionOrigin(origin) != "":
-				// Origens de extensão só são aceitas nas rotas de extensão,
-				// no status público e, fora do primeiro pareamento, apenas se
-				// forem a origem pareada.
-				if r.URL.Path == "/api/status" {
-					allowed = true
-					break
-				}
-				if strings.HasPrefix(r.URL.Path, "/api/extension/") {
-					s.extMu.RLock()
-					paired := s.pairedExtOrigin
-					s.extMu.RUnlock()
-					if paired == "" {
-						// Só o primeiro pareamento aceita uma origem livre.
-						allowed = r.URL.Path == "/api/extension/pair"
-					} else {
-						allowed = normalizeExtensionOrigin(origin) == paired
-					}
-				}
-			}
+			// No P1 a extensão não usa HTTP. Só a origem exata do dashboard é
+			// aceita (mesmo Host/porta da requisição).
+			allowed = isDashboardOrigin(r, origin)
 		}
 
 		if origin != "" && !allowed {
@@ -381,11 +389,6 @@ func (s *Server) withSecurity(next http.Handler) http.Handler {
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-LocalPass-Step-Up, X-LocalPass-Client")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			if normalizeExtensionOrigin(origin) != "" &&
-				(s.isPairedExtensionOrigin(origin) || r.URL.Path == "/api/extension/pair" || r.URL.Path == "/api/status") &&
-				r.Header.Get("Access-Control-Request-Private-Network") == "true" {
-				w.Header().Set("Access-Control-Allow-Private-Network", "true")
-			}
 		}
 
 		if r.Method == http.MethodOptions {
@@ -417,10 +420,12 @@ func (s *Server) clearToken() {
 	s.tokenMu.Unlock()
 }
 
-// clearFillGrants invalida grants pendentes e o histórico de replay. Chamado a
-// cada lock/revogação para que um grant antigo não sobreviva ao bloqueio.
-func (s *Server) clearFillGrants() {
+// invalidateGrantsAndGen invalida grants e incrementa a geração na mesma seção
+// crítica. Assim um redeem não pode capturar a geração antiga entre o bump e a
+// limpeza: ou ele termina antes do lock, ou não encontra o grant.
+func (s *Server) invalidateGrantsAndGen() {
 	s.fillMu.Lock()
+	s.bumpAuthGen()
 	s.fillGrants = make(map[string]*fillGrant)
 	s.usedGrants = make(map[string]time.Time)
 	s.fillMu.Unlock()
@@ -436,8 +441,22 @@ func (s *Server) clearPairCode() {
 }
 
 func (s *Server) clearEphemeralState() {
-	s.clearFillGrants()
+	s.invalidateGrantsAndGen()
 	s.clearPairCode()
+}
+
+// bumpAuthGen invalida grants e operações em voo (unlock/pair) que capturaram
+// uma geração anterior. Chamado em lock e em revogação de dispositivo.
+func (s *Server) bumpAuthGen() {
+	s.authGenMu.Lock()
+	s.authGen++
+	s.authGenMu.Unlock()
+}
+
+func (s *Server) currentAuthGen() uint64 {
+	s.authGenMu.Lock()
+	defer s.authGenMu.Unlock()
+	return s.authGen
 }
 
 func secureEqual(a, b string) bool {
@@ -463,23 +482,16 @@ func (s *Server) authorized(r *http.Request) bool {
 	return secureEqual(bearer(r), want)
 }
 
-// authKind identifica se a requisição usa o token principal, o token da extensão
-// ou nenhum. Usado para negar token de extensão em /api/items.
+// authKind mantém o vocabulário usado pelos testes/handlers; no P1 somente o
+// token do dashboard autentica HTTP.
 func (s *Server) authKind(r *http.Request) string {
 	if s.authorized(r) {
 		return "dashboard"
-	}
-	if s.extensionTokenValid(bearer(r)) {
-		return "extension"
 	}
 	return ""
 }
 
 func (s *Server) requireDashboard(w http.ResponseWriter, r *http.Request) bool {
-	if s.authKind(r) == "extension" {
-		writeErr(w, http.StatusForbidden, "token da extensão não tem acesso a /api/items")
-		return false
-	}
 	if !s.authorized(r) {
 		writeErr(w, http.StatusUnauthorized, "não autorizado")
 		return false
@@ -491,11 +503,7 @@ func (s *Server) requireDashboard(w http.ResponseWriter, r *http.Request) bool {
 // header customizado (CSRF) e, opcionalmente, step-up.
 func (s *Server) requireDashboardMutation(w http.ResponseWriter, r *http.Request) bool {
 	if !s.authorized(r) {
-		if s.authKind(r) == "extension" {
-			writeErr(w, http.StatusForbidden, "token da extensão não pode alterar o cofre")
-		} else {
-			writeErr(w, http.StatusUnauthorized, "não autorizado")
-		}
+		writeErr(w, http.StatusUnauthorized, "não autorizado")
 		return false
 	}
 	if !isDashboardOrigin(r, r.Header.Get("Origin")) {
@@ -583,8 +591,15 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
+	gen := s.currentAuthGen()
 	if err := s.vault.Create(req.Password); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.currentAuthGen() != gen {
+		s.vault.Lock()
+		s.clearToken()
+		writeErr(w, http.StatusConflict, "o cofre foi bloqueado durante a criação; tente novamente")
 		return
 	}
 	s.touchActivity()
@@ -616,6 +631,7 @@ func (s *Server) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	gen := s.currentAuthGen()
 	if err := s.vault.Unlock(req.Password); err != nil {
 		delay := s.limiter.failUnlock(time.Now())
 		if delay > 0 {
@@ -625,6 +641,13 @@ func (s *Server) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.currentAuthGen() != gen {
+		s.vault.Lock()
+		s.clearToken()
+		s.limiter.success()
+		writeErr(w, http.StatusConflict, "o cofre foi bloqueado durante o desbloqueio; tente novamente")
+		return
+	}
 	s.limiter.success()
 	s.touchActivity()
 	tok := s.issueToken()

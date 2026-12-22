@@ -1,15 +1,11 @@
 {
   "manifest_version": 3,
   "name": "LocalPass",
-  "version": "0.2.0",
-  "description": "Fill logins and 2FA from the local LocalPass vault (metadata-only, per-fill grant).",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAslyz4IWEAFEepBmq0TBmIlvJKpwOxCrgbu7zdcyE7ny9conqBSXBzipjS56UfhY1Ze8aMKqTWacKkpCvX29kBZQM0DTOa27j05ngzyui4GfLLmGO2708Rhy5Jk5KkdjGjfHBkXPC0HfDqZYNGwLs3MaevOYG/Lo+BFIfrFD6x5B5BnkOVKRtJvuniv5nw3zpnhlhdYW7+2uIiw52hFh9iH+/LkieubQFejBc/iBMUiUDxt1udyjXTgXZtPJ8nPggNSDxr46Mv/9Gk6OZxC8PabLiq3ThB/N1FlmkUV2OjpxpKMqMk5EhShhhdFkxxrRUvxV/f5qSwFWmyzcZ8vdnHwIDAQAB",
+  "version": "0.4.0",
+  "description": "Fill logins and 2FA from the local LocalPass vault via the native host (metadata-only, per-fill grant).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApIRp/G9LiPU4/Ar+LY8rg9E59PUw/qebMTXT2iR2WuqNJpY/C90etXbFjeQFzhXvAWaGR10pJpDmkYbWK6HFpsRe0nkpdro3eJqOsPVouC0yxp4T6xo1kV+Zl0MxZFyAbbePp7j4sgOxXTrXIQY2uCRfIYoAlnifyuRbaKAdFgPJrFOeMG9Wb2kmdILad2b9X/hjSCrCiLCCMM5AjabR6s3JlNf6s4LKZ25OoXw8u4c+cF7Wt6kXopEPNf72HkbfeUNDjvZQn3M5CIo7Oo3ZCX+FBUx1Glk5nY+q0sHOQj2G1Agrt96y1QQjmL54yClIG3aKrpNI+nOPMVcyqnkRmQIDAQAB",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "activeTab", "tabs"],
-  "host_permissions": [
-    "http://127.0.0.1:17890/*",
-    "http://localhost:17890/*"
-  ],
+  "permissions": ["storage", "activeTab", "tabs", "nativeMessaging"],
   "background": {
     "service_worker": "background.js"
   },
@@ -22,7 +18,7 @@
       "matches": ["https://*/*"],
       "js": ["content.js"],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": false
     }
   ],
   "options_page": "options.html"

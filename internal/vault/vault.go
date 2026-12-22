@@ -25,6 +25,11 @@ type Vault struct {
 	db   *sql.DB
 	key  []byte
 	mu   sync.RWMutex
+
+	// schemaMu serializa a criação/migração de esquema. A migração de
+	// dispositivos faz DROP/CREATE e VACUUM, que não podem correr em paralelo
+	// com outra chamada de EnsureSchema.
+	schemaMu sync.Mutex
 }
 
 func DefaultPath() (string, error) {
@@ -97,6 +102,8 @@ func (v *Vault) Path() string {
 }
 
 func (v *Vault) initSchema() error {
+	v.schemaMu.Lock()
+	defer v.schemaMu.Unlock()
 	_, err := v.db.Exec(`
 		CREATE TABLE IF NOT EXISTS meta (
 			key TEXT PRIMARY KEY,
@@ -114,11 +121,85 @@ func (v *Vault) initSchema() error {
 	if err != nil {
 		return err
 	}
+	if err := v.ensureDevicesSchemaLocked(); err != nil {
+		return err
+	}
 	// updated_at passou de segundos para nanossegundos para que o CAS do PUT
 	// tenha precisão total. A migração é idempotente: valores já em
 	// nanossegundos são maiores que 1e12.
 	_, err = v.db.Exec(`UPDATE items SET updated_at = updated_at * 1000000000 WHERE updated_at > 0 AND updated_at < 1000000000000`)
 	return err
+}
+
+// ensureDevicesSchemaLocked cria a tabela de dispositivos do protocolo v2
+// (chave pública + algoritmo) ou migra a tabela HMAC antiga. A migração apaga
+// as linhas antigas — o segredo simétrico sai da tabela e os dispositivos
+// precisam de um novo pareamento — e compacta o banco para que o valor antigo
+// não fique em páginas livres/WAL.
+func (v *Vault) ensureDevicesSchemaLocked() error {
+	var exists int
+	if err := v.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='devices'`).Scan(&exists); err != nil {
+		return err
+	}
+	hasSecret := false
+	hasPublicKey := false
+	if exists > 0 {
+		rows, err := v.db.Query(`SELECT name FROM pragma_table_info('devices')`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			switch name {
+			case "secret":
+				hasSecret = true
+			case "public_key":
+				hasPublicKey = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	legacy := exists > 0 && (hasSecret || !hasPublicKey)
+	if legacy {
+		// DROP remove as linhas (e os segredos HMAC) de uma vez. Nenhuma
+		// credencial antiga é migrada: o esquema antigo exige re-pareamento.
+		if _, err := v.db.Exec(`DROP TABLE devices`); err != nil {
+			return err
+		}
+		exists = 0
+	}
+	if exists == 0 {
+		if _, err := v.db.Exec(`
+			CREATE TABLE IF NOT EXISTS devices (
+				id TEXT PRIMARY KEY,
+				origin TEXT NOT NULL,
+				name TEXT NOT NULL,
+				alg TEXT NOT NULL,
+				public_key TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				last_used_at INTEGER NOT NULL DEFAULT 0
+			)
+		`); err != nil {
+			return err
+		}
+	}
+	if legacy {
+		// Reescreve o arquivo e trunca o WAL para não deixar o segredo antigo
+		// recuperável em páginas livres.
+		if _, err := v.db.Exec(`VACUUM`); err != nil {
+			return err
+		}
+		_, _ = v.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	return nil
 }
 
 // EnsureSchema makes sure the meta/items tables exist for an existing vault file.

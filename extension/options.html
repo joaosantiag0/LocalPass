@@ -18,7 +18,7 @@
 </head>
 <body>
   <h1 data-i18n="options.title">LocalPass — Extension</h1>
-  <p data-i18n="options.desc">The extension talks only to LocalPass at 127.0.0.1:17890. Master password is entered in the extension popup.</p>
+  <p data-i18n="options.desc">The extension talks to LocalPass through the native host. No password or token is sent over HTTP.</p>
 
   <div class="box">
     <strong data-i18n="pair.title">Pair extension</strong>
@@ -37,9 +37,6 @@
     <option value="pt" data-i18n="options.lang_pt">🇧🇷 Português</option>
     <option value="es" data-i18n="options.lang_es">🇪🇸 Español</option>
   </select>
-
-  <label data-i18n="options.server_url">Server URL</label>
-  <input value="http://127.0.0.1:17890" readonly />
   <p id="msg"></p>
 
   <script src="i18n.js"></script>

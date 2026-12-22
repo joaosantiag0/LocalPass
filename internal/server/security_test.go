@@ -37,15 +37,15 @@ func TestSecurityCORSAndHost(t *testing.T) {
 		t.Fatalf("esperava 200 para o dashboard, obteve %d", wDash.Code)
 	}
 
-	// 5. Extensão não pareada pode ler apenas o status público; rotas de
-	// extensão continuam negadas.
+	// 5. Extensão não usa mais HTTP: origem de extensão é recusada no dashboard
+	// e as rotas antigas respondem 410 quando chamadas sem Origin.
 	wExt := env.do(http.MethodGet, "/api/status", nil, map[string]string{"Origin": testOriginA})
-	if wExt.Code != http.StatusOK {
-		t.Fatalf("esperava 200 para /api/status público da extensão, obteve %d", wExt.Code)
-	}
-	wExt = env.do(http.MethodGet, "/api/extension/status", nil, map[string]string{"Origin": testOriginA})
 	if wExt.Code != http.StatusForbidden {
-		t.Fatalf("esperava 403 para extensão não pareada, obteve %d", wExt.Code)
+		t.Fatalf("esperava 403 para Origin de extensão no HTTP, obteve %d", wExt.Code)
+	}
+	wExt = env.do(http.MethodGet, "/api/extension/status", nil, nil)
+	if wExt.Code != http.StatusGone {
+		t.Fatalf("esperava 410 para /api/extension/status, obteve %d", wExt.Code)
 	}
 }
 

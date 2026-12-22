@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/joaosantiago/localpass/internal/nativehost"
 	"github.com/joaosantiago/localpass/internal/vault"
 )
 
@@ -91,7 +92,7 @@ func TestSensitiveMutationsRequireStepUp(t *testing.T) {
 		{"/api/import/bitwarden", export},
 		{"/api/vault/merge-by-domain", map[string]string{}},
 		{"/api/vault/dedup", map[string]string{}},
-		{"/api/extension/pair/code", map[string]string{}},
+		{"/api/devices/pair/code", map[string]string{}},
 		{"/api/autostart", map[string]interface{}{"enable": false}},
 	}
 
@@ -232,7 +233,7 @@ func TestImportWithoutDomainDoesNotMergeByTitle(t *testing.T) {
 // M-S1: o código de pareamento é consumido atomicamente, sem reuso em rajada.
 func TestPairCodeSingleUseConcurrent(t *testing.T) {
 	env := newTestEnv(t)
-	w := env.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
+	w := env.do(http.MethodPost, "/api/devices/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
 	if w.Code != http.StatusOK {
 		t.Fatalf("pair code: %d %s", w.Code, w.Body.String())
 	}
@@ -242,7 +243,14 @@ func TestPairCodeSingleUseConcurrent(t *testing.T) {
 	decodeJSON(t, w, &codeRes)
 
 	const workers = 8
-	codes := make([]int, workers)
+	clients := make([]*nativeClient, workers)
+	keys := make([]*testDeviceKey, workers)
+	for i := 0; i < workers; i++ {
+		clients[i] = env.startNative(t)
+		clients[i].hello("")
+		keys[i] = newTestDeviceKey(t)
+	}
+	results := make([]nativehost.Envelope, workers)
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for i := 0; i < workers; i++ {
@@ -250,22 +258,22 @@ func TestPairCodeSingleUseConcurrent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			res := env.do(http.MethodPost, "/api/extension/pair",
-				map[string]string{"code": codeRes.Code}, map[string]string{"Origin": testOriginA})
-			codes[i] = res.Code
+			results[i] = clients[i].callRaw("pair", map[string]interface{}{
+				"code": codeRes.Code, "alg": keys[i].Alg, "publicKey": keys[i].PublicKey,
+			})
 		}(i)
 	}
 	close(start)
 	wg.Wait()
 
 	ok := 0
-	for _, code := range codes {
-		if code == http.StatusOK {
+	for _, env := range results {
+		if env.OK {
 			ok++
 		}
 	}
 	if ok != 1 {
-		t.Fatalf("código de pareamento reutilizado: %d sucessos em %d requisições (%v)", ok, workers, codes)
+		t.Fatalf("código de pareamento reutilizado: %d sucessos em %d tentativas", ok, workers)
 	}
 }
 
@@ -366,25 +374,16 @@ func TestPutConcurrentCAS(t *testing.T) {
 // M-S3: lock limpa grants e código de pareamento; grant antigo não resgata.
 func TestLockClearsGrantsAndPairCode(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	env.createSite("example.com", "https://example.com", "user", "pw", "", "")
-	headers := env.extHeaders(testOriginA, extToken)
+	c, _ := env.authedNative(t)
 
-	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	var creds []extensionCredential
-	decodeJSON(t, w, &creds)
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	creds := credsFrom(t, c.callOK("match", map[string]interface{}{"origin": "https://example.com"}))
+	fill := c.callOK("fill.request", map[string]interface{}{
 		"itemId": creds[0].ItemID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusOK {
-		t.Fatalf("fill: %d %s", w.Code, w.Body.String())
-	}
-	var grant struct {
-		GrantID string `json:"grantId"`
-	}
-	decodeJSON(t, w, &grant)
+	})
+	grantID, _ := fill["grantId"].(string)
 
-	pairCodeResp := env.do(http.MethodPost, "/api/extension/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
+	pairCodeResp := env.do(http.MethodPost, "/api/devices/pair/code", map[string]string{}, env.dashboardHeaders(env.stepUp()))
 	var codeRes struct {
 		Code string `json:"code"`
 	}
@@ -398,66 +397,71 @@ func TestLockClearsGrantsAndPairCode(t *testing.T) {
 	if w := env.do(http.MethodPost, "/api/vault/unlock", map[string]string{"password": testMaster}, env.dashboardHeaders("")); w.Code != http.StatusOK {
 		t.Fatalf("unlock após lock: %d %s", w.Code, w.Body.String())
 	}
-	w = env.do(http.MethodPost, "/api/extension/fill/redeem", map[string]interface{}{
-		"grantId": grant.GrantID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("grant após lock: esperava 401, obteve %d: %s", w.Code, w.Body.String())
+	if resp := c.callErr("fill.redeem", map[string]interface{}{
+		"grantId": grantID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
+	}); resp.Code != "grant_invalid" {
+		t.Fatalf("grant após lock: esperava grant_invalid, obteve %q", resp.Code)
 	}
-	w = env.do(http.MethodPost, "/api/extension/pair", map[string]string{"code": codeRes.Code}, map[string]string{"Origin": testOriginA})
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("código de pareamento após lock: esperava 401, obteve %d: %s", w.Code, w.Body.String())
+	c2 := env.startNative(t)
+	c2.hello("")
+	key := newTestDeviceKey(t)
+	if resp := c2.callErr("pair", map[string]interface{}{
+		"code": codeRes.Code, "alg": key.Alg, "publicKey": key.PublicKey,
+	}); resp.Code != "pair_code_invalid" {
+		t.Fatalf("código após lock: esperava pair_code_invalid, obteve %q", resp.Code)
 	}
 }
 
 // M-S3: revogação também limpa grants emitidos.
 func TestRevokeClearsGrants(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
 	env.createSite("example.com", "https://example.com", "user", "pw", "", "")
-	headers := env.extHeaders(testOriginA, extToken)
+	c, deviceID := env.authedNative(t)
 
-	w := env.do(http.MethodGet, "/api/extension/match?origin=https%3A%2F%2Fexample.com", nil, headers)
-	var creds []extensionCredential
-	decodeJSON(t, w, &creds)
-	w = env.do(http.MethodPost, "/api/extension/fill", map[string]interface{}{
+	creds := credsFrom(t, c.callOK("match", map[string]interface{}{"origin": "https://example.com"}))
+	c.callOK("fill.request", map[string]interface{}{
 		"itemId": creds[0].ItemID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
-	}, headers)
-	var grant struct {
-		GrantID string `json:"grantId"`
-	}
-	decodeJSON(t, w, &grant)
+	})
 
-	if w := env.do(http.MethodPost, "/api/extension/revoke", map[string]string{}, env.dashboardHeaders("")); w.Code != http.StatusOK {
+	if w := env.do(http.MethodDelete, "/api/devices/"+deviceID, nil, env.dashboardHeaders("")); w.Code != http.StatusOK {
 		t.Fatalf("revoke: %d %s", w.Code, w.Body.String())
 	}
 
-	// O token foi revogado, mas o grant também precisa estar limpo. Reemite um
-	// token de extensão via unlock não é possível sem parear de novo; então
-	// testamos o mapa diretamente pelo estado do servidor.
 	env.srv.fillMu.Lock()
 	active := len(env.srv.fillGrants)
 	env.srv.fillMu.Unlock()
 	if active != 0 {
-		t.Fatalf("revogação deixou %d grants ativos (grant %s)", active, grant.GrantID)
+		t.Fatalf("revogação deixou %d grants ativos", active)
 	}
 }
 
-// M-S5: revogação não confirma sucesso se a persistência falhar; a memória
-// permanece coerente com o banco (pareamento ainda válido).
-func TestExtensionRevokePersistenceFailure(t *testing.T) {
+// M-S5: revogação não confirma sucesso se a persistência falhar; a geração e
+// os grants só mudam depois que o banco confirmou.
+func TestDeviceRevokePersistenceFailure(t *testing.T) {
 	env := newTestEnv(t)
-	extToken := env.pairExtension(testOriginA)
+	env.createSite("example.com", "https://example.com", "user", "pw", "", "")
+	c, deviceID := env.authedNative(t)
+	creds := credsFrom(t, c.callOK("match", map[string]interface{}{"origin": "https://example.com"}))
+	c.callOK("fill.request", map[string]interface{}{
+		"itemId": creds[0].ItemID, "origin": "https://example.com", "tabId": 1, "frameId": 0,
+	})
+	genBefore := env.srv.currentAuthGen()
 
 	if err := env.vault.Close(); err != nil {
 		t.Fatal(err)
 	}
-	w := env.do(http.MethodPost, "/api/extension/revoke", map[string]string{}, env.dashboardHeaders(""))
+	w := env.do(http.MethodDelete, "/api/devices/"+deviceID, nil, env.dashboardHeaders(""))
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("revoke com banco fechado: esperava 500, obteve %d: %s", w.Code, w.Body.String())
 	}
-	if !env.srv.extensionTokenValid(extToken) {
-		t.Fatal("memória foi limpa antes de o banco confirmar a revogação")
+	if env.srv.currentAuthGen() != genBefore {
+		t.Fatal("geração mudou antes de o banco confirmar a revogação")
+	}
+	env.srv.fillMu.Lock()
+	active := len(env.srv.fillGrants)
+	env.srv.fillMu.Unlock()
+	if active != 1 {
+		t.Fatalf("grants limpos antes de o banco confirmar a revogação: %d", active)
 	}
 }
 
